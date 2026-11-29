@@ -256,6 +256,78 @@ class KeycloakCallbackView(View):
                         metadata={"code": KEYCLOAK_IDENTITY_NOT_LINKED, "reason": "race_integrity"},
                     )
                     return redirect_error(KEYCLOAK_IDENTITY_NOT_LINKED, next_path)
+            elif s.keycloak_auto_link_enabled and s.keycloak_auto_link_by == "username":
+                pref = (info.preferred_username or "").strip()
+                if not pref:
+                    log_audit(
+                        actor=None,
+                        action="auth_keycloak_login_failed",
+                        resource_type="auth",
+                        request=request,
+                        metadata={"code": KEYCLOAK_IDENTITY_NOT_LINKED, "issuer": info.issuer, "reason": "no_preferred_username"},
+                    )
+                    return redirect_error(KEYCLOAK_IDENTITY_NOT_LINKED, next_path)
+
+                matches = list(
+                    User.objects.filter(username__iexact=pref, is_active=True).order_by("id")[:3]
+                )
+                if len(matches) != 1:
+                    code = KEYCLOAK_AUTO_LINK_AMBIGUOUS if len(matches) > 1 else KEYCLOAK_IDENTITY_NOT_LINKED
+                    log_audit(
+                        actor=None,
+                        action="auth_keycloak_login_failed",
+                        resource_type="auth",
+                        request=request,
+                        metadata={"code": code, "issuer": info.issuer},
+                    )
+                    return redirect_error(code, next_path)
+
+                matched_user = matches[0]
+                msg = blocked_login_message(matched_user)
+                if msg or not matched_user.is_active:
+                    log_audit(
+                        actor=matched_user,
+                        action="auth_keycloak_login_failed",
+                        resource_type="auth",
+                        resource_id=str(matched_user.id),
+                        request=request,
+                        metadata={"code": KEYCLOAK_ACCOUNT_STATUS_BLOCKED},
+                    )
+                    return redirect_error(KEYCLOAK_ACCOUNT_STATUS_BLOCKED, next_path)
+
+                try:
+                    with transaction.atomic():
+                        ei = (
+                            ExternalIdentity.objects.select_for_update()
+                            .filter(provider="keycloak", issuer=info.issuer, subject=info.sub)
+                            .first()
+                        )
+                        if ei is not None:
+                            ei_user = ei.user
+                        else:
+                            ei = ExternalIdentity.objects.create(
+                                provider="keycloak",
+                                issuer=info.issuer,
+                                subject=info.sub,
+                                user=matched_user,
+                            )
+                            ei_user = matched_user
+                            auto_linked = True
+                            link_method = "preferred_username"
+                        from django.utils import timezone
+
+                        ei.last_login_at = timezone.now()
+                        ei.save(update_fields=["last_login_at"])
+                    user = ei_user
+                except IntegrityError:
+                    log_audit(
+                        actor=None,
+                        action="auth_keycloak_login_failed",
+                        resource_type="auth",
+                        request=request,
+                        metadata={"code": KEYCLOAK_IDENTITY_NOT_LINKED, "reason": "race_integrity"},
+                    )
+                    return redirect_error(KEYCLOAK_IDENTITY_NOT_LINKED, next_path)
             else:
                 log_audit(
                     actor=None,
