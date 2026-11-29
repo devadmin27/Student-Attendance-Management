@@ -34,7 +34,7 @@ from apps.accounts.keycloak.errors import (
 from apps.accounts.keycloak.oidc_client import OidcError, build_authorization_url, exchange_code_and_verify
 from apps.accounts.keycloak.state_store import create_flow_state, pop_flow_state
 from apps.accounts.keycloak.user_mapping import find_user_by_keycloak_identity
-from apps.accounts.models import User
+from apps.accounts.models import AuthSetting, User
 from apps.audit.models import log_audit
 from apps.accounts.views_auth import _set_refresh_cookie, _blacklist
 from common.exceptions import _error_response
@@ -61,6 +61,13 @@ class KeycloakLoginView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        s = AuthSetting.get_solo()
+        if not s.enable_keycloak_login:
+            return _error_response(
+                s.disabled_login_message,
+                "AUTH_METHOD_DISABLED",
+                status.HTTP_403_FORBIDDEN,
+            )
         cfg = get_keycloak_config()
         if not cfg.enabled or not is_keycloak_configured(cfg):
             return _error_response(
@@ -92,6 +99,14 @@ class KeycloakLoginView(APIView):
 
 class KeycloakCallbackView(View):
     def get(self, request):
+        s = AuthSetting.get_solo()
+        if not s.enable_keycloak_login:
+            frontend_base = (get_keycloak_config().frontend_base_url or "").rstrip("/")
+            if frontend_base:
+                return HttpResponseRedirect(f"{frontend_base}/auth/callback?error=AUTH_METHOD_DISABLED")
+            return _error_response(
+                s.disabled_login_message, "AUTH_METHOD_DISABLED", status.HTTP_403_FORBIDDEN
+            )
         cfg = get_keycloak_config()
         frontend_base = cfg.frontend_base_url.rstrip("/") if cfg.frontend_base_url else ""
         callback_path = "/auth/callback"
@@ -152,7 +167,7 @@ class KeycloakCallbackView(View):
         link_method = None
 
         if user is None:
-            if cfg.auto_link_by_verified_email:
+            if s.keycloak_auto_link_enabled and s.keycloak_auto_link_by == "email" and cfg.auto_link_by_verified_email:
                 email_norm = (info.email or "").strip().lower()
                 domain_ok = True
                 if cfg.auto_link_allowed_domains:
@@ -227,7 +242,6 @@ class KeycloakCallbackView(View):
                             ei_user = matched_user
                             auto_linked = True
                             link_method = "verified_email"
-                        # refresh last_login_at if helper not used
                         from django.utils import timezone
 
                         ei.last_login_at = timezone.now()
@@ -294,13 +308,20 @@ class AuthMethodView(APIView):
     def get(self, request):
         cfg = get_keycloak_config()
         enabled = bool(cfg.enabled and is_keycloak_configured(cfg))
+        s = AuthSetting.get_solo()
+        if not s.enable_keycloak_login:
+            enabled = False
         return Response(
             {
                 "success": True,
                 "message": "OK",
                 "data": {
                     "keycloak_enabled": enabled,
-                    "default_method": "keycloak" if enabled else "local",
+                    "default_method": "keycloak" if enabled and s.enable_keycloak_login else "local",
+                    "enable_local_login": s.enable_local_login,
+                    "enable_keycloak_login": s.enable_keycloak_login and bool(cfg.enabled and is_keycloak_configured(cfg)),
+                    "keycloak_button_label": s.keycloak_button_label,
+                    "disabled_login_message": s.disabled_login_message,
                 },
             }
         )

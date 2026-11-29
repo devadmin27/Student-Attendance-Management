@@ -677,3 +677,48 @@ class StudentStatusVocabularyTests(APITestCase):
         migration.map_status(apps, migration.FORWARD)
         profile.refresh_from_db()
         self.assertEqual(profile.status, "leave_of_absence")
+
+
+class AuthSettingTests(BaseSamsTest):
+    def test_cannot_save_both_login_methods_disabled(self):
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        res = self.client.patch(
+            "/api/v1/admin/auth-settings/",
+            {"enable_local_login": False, "enable_keycloak_login": False},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(res.data.get("success", True))
+
+    def test_local_login_blocked_for_normal_user_when_disabled_but_superuser_allowed(self):
+        from apps.accounts.models import AuthSetting
+
+        s = AuthSetting.get_solo()
+        s.enable_local_login = False
+        s.enable_keycloak_login = True
+        s.allow_superuser_local_login = True
+        s.save()
+
+        res_student = self.client.post(
+            "/api/v1/auth/login/", {"username": "s64001", "password": "Str0ngStud!Pass"}
+        )
+        self.assertEqual(res_student.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_student.data.get("code"), "AUTH_METHOD_DISABLED")
+
+        res_admin = self.client.post(
+            "/api/v1/auth/login/", {"username": "admin1", "password": "Str0ngAdmin!Pass"}
+        )
+        self.assertEqual(res_admin.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_admin.data.get("success"))
+
+    def test_keycloak_login_disabled_blocks_login_endpoint(self):
+        from apps.accounts.models import AuthSetting
+
+        s = AuthSetting.get_solo()
+        s.enable_local_login = True
+        s.enable_keycloak_login = False
+        s.save()
+
+        res = self.client.get("/api/v1/auth/keycloak/login/")
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res.data.get("code"), "AUTH_METHOD_DISABLED")

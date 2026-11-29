@@ -8,6 +8,7 @@ from apps.dashboard.views import (
     InstructorDashboardView,
     StudentDashboardView,
 )
+from apps.accounts.views_auth_settings import AuthSettingsAdminView
 
 urlpatterns = [
     # OpenAPI documentation
@@ -23,6 +24,8 @@ urlpatterns = [
     path("dashboard/admin/", AdminDashboardView.as_view(), name="dashboard-admin"),
     path("dashboard/instructor/", InstructorDashboardView.as_view(), name="dashboard-instructor"),
     path("dashboard/student/", StudentDashboardView.as_view(), name="dashboard-student"),
+    # Admin settings
+    path("admin/auth-settings/", AuthSettingsAdminView.as_view(), name="admin-auth-settings"),
     # Domain routers
     path("auth/", include("apps.accounts.urls_auth")),
     path("", include("apps.accounts.urls")),

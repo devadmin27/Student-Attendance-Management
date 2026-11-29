@@ -377,6 +377,10 @@ KEYCLOAK_END_SESSION_ON_LOGOUT = env_bool("KEYCLOAK_END_SESSION_ON_LOGOUT", Fals
 KEYCLOAK_POST_LOGOUT_REDIRECT_URI = env("KEYCLOAK_POST_LOGOUT_REDIRECT_URI", "")
 FRONTEND_BASE_URL = env("FRONTEND_BASE_URL", "http://localhost:3000").rstrip("/")
 
+# Admin API (service account, client_credentials) for auto-provisioning users into Keycloak
+KEYCLOAK_ADMIN_CLIENT_ID = env("KEYCLOAK_ADMIN_CLIENT_ID", "")
+KEYCLOAK_ADMIN_CLIENT_SECRET = env("KEYCLOAK_ADMIN_CLIENT_SECRET", "")
+
 # Auto-link: link Keycloak (issuer,sub) to an existing SAMS user on first login
 # only when IdP asserts email_verified true and email matches exactly one active user.
 KEYCLOAK_AUTO_LINK_BY_VERIFIED_EMAIL = env_bool("KEYCLOAK_AUTO_LINK_BY_VERIFIED_EMAIL", False)
