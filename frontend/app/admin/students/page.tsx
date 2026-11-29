@@ -9,7 +9,7 @@ import {
   StudentPromotionActions,
 } from "@/components/StudentPromotion";
 import { useRequireRole } from "@/lib/auth-context";
-import { samsRequest, ApiError } from "@/lib/api";
+import { samsRequest, ApiError, getAdminAuthSettings } from "@/lib/api";
 import { loadOptions, type Option } from "@/lib/options";
 import { alertError, toastSuccess } from "@/lib/swal";
 import type { StudentProfile } from "@/lib/types";
@@ -92,6 +92,18 @@ export default function AdminStudentsPage() {
   const [refreshTick, setRefreshTick] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [autoProvisionKeycloak, setAutoProvisionKeycloak] = useState(false);
+  const [autoProvDefault, setAutoProvDefault] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const s = await getAdminAuthSettings();
+        setAutoProvDefault(s.keycloak_default_auto_provision);
+      } catch {
+        setAutoProvDefault(false);
+      }
+    })();
+  }, []);
 
   // ── import scope modal (หลักสูตร + กลุ่มเรียน) ──
   const [importOpen, setImportOpen] = useState(false);
@@ -152,6 +164,7 @@ export default function AdminStudentsPage() {
     if (!csvFile) return;
     setSelectedProgram("");
     setSelectedGroup("");
+    setAutoProvisionKeycloak(autoProvDefault);
     setImportOpen(true);
   };
 

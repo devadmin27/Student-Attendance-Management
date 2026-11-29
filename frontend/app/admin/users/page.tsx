@@ -1,12 +1,12 @@
 "use client";
 /** Admin user management (list/activate/suspend/delete + create). */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import AppShell from "@/components/AppShell";
 import CrudPage, { type FieldDef } from "@/components/CrudPage";
 import { StatusBadge } from "@/components/ui";
 import { useRequireRole } from "@/lib/auth-context";
 import { formatThaiDate } from "@/lib/format";
-import { samsRequest, ApiError } from "@/lib/api";
+import { samsRequest, ApiError, getAdminAuthSettings } from "@/lib/api";
 import { alertError, toastSuccess } from "@/lib/swal";
 import type { User } from "@/lib/types";
 
@@ -56,6 +56,18 @@ export default function AdminUsersPage() {
   const user = useRequireRole(["admin"]);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [autoProvDefault, setAutoProvDefault] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const s = await getAdminAuthSettings();
+        setAutoProvDefault(s.keycloak_default_auto_provision);
+      } catch {
+        setAutoProvDefault(false);
+      }
+    })();
+  }, []);
 
   const setAccountState = useCallback(
     async (row: User, isActive: boolean) => {
@@ -88,6 +100,7 @@ export default function AdminUsersPage() {
         title="ผู้ใช้งาน"
         basePath="/users/"
         fields={fields}
+        createDefaults={{ auto_provision_keycloak: autoProvDefault }}
         createTitle="เพิ่มบัญชีผู้ใช้"
         searchPlaceholder="ค้นหาด้วย username หรืออีเมล…"
         emptyMessage="ยังไม่มีบัญชีผู้ใช้ในระบบ"

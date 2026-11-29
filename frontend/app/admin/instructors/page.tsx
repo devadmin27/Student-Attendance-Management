@@ -3,7 +3,7 @@
 import AppShell from "@/components/AppShell";
 import { StatusBadge } from "@/components/ui";
 import { useRequireRole } from "@/lib/auth-context";
-import { samsRequest, ApiError } from "@/lib/api";
+import { samsRequest, ApiError, getAdminAuthSettings } from "@/lib/api";
 import { confirmDialog, toastSuccess } from "@/lib/swal";
 import DataTable, { PaginationControls } from "@/components/DataTable";
 import { useEffect, useMemo, useState } from "react";
@@ -54,6 +54,7 @@ export default function AdminInstructorsPage() {
   const [form, setForm] = useState<Record<string, string | boolean>>({});
   const [saving, setSaving] = useState(false);
   const [programs, setPrograms] = useState<Program[]>([]);
+  const [autoProvDefault, setAutoProvDefault] = useState(false);
 
   const departmentOptions = useMemo(() => {
     const opts = programs.map((p) => ({
@@ -115,9 +116,20 @@ export default function AdminInstructorsPage() {
     };
   }, []);
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        const s = await getAdminAuthSettings();
+        setAutoProvDefault(s.keycloak_default_auto_provision);
+      } catch {
+        setAutoProvDefault(false);
+      }
+    })();
+  }, []);
+
   const openCreate = () => {
     setEditing(null);
-    setForm({ email: "", department: "", auto_provision_keycloak: false });
+    setForm({ email: "", department: "", auto_provision_keycloak: autoProvDefault });
     setModalOpen(true);
   };
 
