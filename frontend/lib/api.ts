@@ -8,7 +8,15 @@
  */
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
+// NEXT_PUBLIC_* values are inlined at build time. An empty build arg yields ""
+// (not undefined), so `??` alone would make every request hit the Next.js
+// origin instead of the Django API behind /api/v1. Treat blank as unset.
+const configuredApiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").trim();
+const API_BASE_URL =
+  configuredApiBaseUrl ||
+  (process.env.NODE_ENV === "development"
+    ? "http://localhost:8000/api/v1"
+    : "/api/v1");
 
 export function apiBaseUrl(): string {
   return API_BASE_URL;
