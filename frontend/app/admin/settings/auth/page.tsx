@@ -77,10 +77,9 @@ export default function AdminAuthSettingsPage() {
   };
 
   return (
-    <AppShell role="admin">
+    <AppShell title="ตั้งค่าการเข้าสู่ระบบ">
       <div className="space-y-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-900">ตั้งค่าการเข้าสู่ระบบ</h1>
           <p className="text-sm text-slate-600">จัดการช่องทางเข้าสู่ระบบและนโยบาย Auto-Link Keycloak</p>
         </div>
 
