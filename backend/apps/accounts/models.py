@@ -11,6 +11,11 @@ ROLE_CHOICES = (
     ("student", "นักศึกษา"),
 )
 
+KEYCLOAK_AUTO_LINK_BY_CHOICES = (
+    ("email", "Email"),
+    ("username", "Username"),
+)
+
 STUDENT_STATUS_CHOICES = (
     ("studying", "กำลังศึกษา"),
     ("graduated", "สำเร็จการศึกษา"),
@@ -170,3 +175,87 @@ class InstructorProfile(models.Model):
 
     def __str__(self):
         return f"{self.employee_code} {self.first_name} {self.last_name}"
+
+
+class AuthSetting(models.Model):
+    """Singleton auth/policy settings for SAMS (row pk=1)."""
+
+    id = models.SmallIntegerField(primary_key=True, default=1, editable=False)
+
+    enable_local_login = models.BooleanField("เปิด Local Login", default=True)
+    enable_keycloak_login = models.BooleanField("เปิด Keycloak Login", default=True)
+    keycloak_button_label = models.CharField(
+        "ข้อความปุ่ม Keycloak",
+        max_length=200,
+        default="เข้าสู่ระบบด้วยบัญชีสถาบัน",
+    )
+    keycloak_auto_link_enabled = models.BooleanField(
+        "เปิด Auto-Link Keycloak ตอน Login ครั้งแรก",
+        default=True,
+    )
+    keycloak_auto_link_by = models.CharField(
+        "เกณฑ์จับคู่ Auto-Link",
+        max_length=16,
+        choices=KEYCLOAK_AUTO_LINK_BY_CHOICES,
+        default="email",
+    )
+    keycloak_default_auto_provision = models.BooleanField(
+        "ค่าเริ่มต้น Auto-Provision ไป Keycloak",
+        default=True,
+    )
+    allow_superuser_local_login = models.BooleanField(
+        "อนุญาต Superuser ใช้ Local Login แม้ปิด Local สำหรับทั่วไป",
+        default=True,
+    )
+    disabled_login_message = models.CharField(
+        "ข้อความเมื่อปิดช่องทาง Login",
+        max_length=255,
+        default="ช่องทางการเข้าสู่ระบบนี้ถูกปิดใช้งานชั่วคราว",
+    )
+
+    updated_at = models.DateTimeField("แก้ไขล่าสุด", auto_now=True)
+    updated_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        verbose_name="แก้ไขโดย",
+    )
+
+    class Meta:
+        db_table = "auth_settings"
+
+    def __str__(self):
+        return "AuthSetting (singleton)"
+
+    def clean(self):
+        super().clean()
+        if not (self.enable_local_login or self.enable_keycloak_login):
+            from django.core.exceptions import ValidationError
+
+            raise ValidationError(
+                "ต้องเปิดอย่างน้อยหนึ่งช่องทาง: Local Login หรือ Keycloak Login"
+            )
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get_solo(cls) -> "AuthSetting":
+        obj, _ = cls.objects.get_or_create(
+            pk=1,
+            defaults={
+                "enable_local_login": True,
+                "enable_keycloak_login": True,
+                "keycloak_button_label": "เข้าสู่ระบบด้วยบัญชีสถาบัน",
+                "keycloak_auto_link_enabled": True,
+                "keycloak_auto_link_by": "email",
+                "keycloak_default_auto_provision": True,
+                "allow_superuser_local_login": True,
+                "disabled_login_message": "ช่องทางการเข้าสู่ระบบนี้ถูกปิดใช้งานชั่วคราว",
+            },
+        )
+        return obj

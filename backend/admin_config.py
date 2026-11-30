@@ -15,6 +15,7 @@ from django.contrib.auth.admin import UserAdmin as _DjangoUserAdmin
 from django.utils.safestring import mark_safe
 
 from apps.accounts.models import (
+    AuthSetting,
     InstructorProfile,
     StudentProfile,
     User,
@@ -145,6 +146,127 @@ class InstructorProfileAdmin(admin.ModelAdmin):
     @admin.display(description="สถานะ")
     def status_badge(self, obj):
         return _badge(obj.status, {"active": "#16a34a", "inactive": "#6b7280", "retired": "#6b7280"})
+
+
+@admin.register(AuthSetting)
+class AuthSettingAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "enable_local_login",
+        "enable_keycloak_login",
+        "keycloak_auto_link_enabled",
+        "allow_superuser_local_login",
+        "updated_at",
+    )
+    readonly_fields = ("updated_at", "updated_by")
+
+    fieldsets = (
+        (
+            "ช่องทางเข้าสู่ระบบ",
+            {
+                "fields": (
+                    "enable_local_login",
+                    "enable_keycloak_login",
+                    "keycloak_button_label",
+                    "disabled_login_message",
+                    "allow_superuser_local_login",
+                )
+            },
+        ),
+        (
+            "Keycloak Auto-Link / โปรวิชัน",
+            {
+                "fields": (
+                    "keycloak_auto_link_enabled",
+                    "keycloak_auto_link_by",
+                    "keycloak_default_auto_provision",
+                )
+            },
+        ),
+        ("การบันทึก", {"fields": ("updated_at", "updated_by")}),
+    )
+
+    def _is_auth_admin(self, request):
+        u = request.user
+        if not getattr(u, "is_authenticated", False):
+            return False
+        if getattr(u, "is_superuser", False):
+            return True
+        return getattr(u, "role", None) == "admin" and getattr(u, "is_staff", False)
+
+    def has_module_permission(self, request):
+        return self._is_auth_admin(request)
+
+    def has_view_permission(self, request, obj=None):
+        return self._is_auth_admin(request)
+
+    def has_change_permission(self, request, obj=None):
+        return self._is_auth_admin(request)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_queryset(self, request):
+        AuthSetting.get_solo()
+        return super().get_queryset(request).filter(pk=1)
+
+    def changelist_view(self, request, extra_context=None):
+        AuthSetting.get_solo()
+        obj = AuthSetting.objects.filter(pk=1).first()
+        if obj:
+            from django.urls import reverse
+            from django.http import HttpResponseRedirect
+
+            return HttpResponseRedirect(
+                reverse("admin:accounts_authsetting_change", args=[obj.pk])
+            )
+        return super().changelist_view(request, extra_context=extra_context)
+
+    def save_model(self, request, obj, form, change):
+        before = {}
+        if change and obj.pk:
+            try:
+                old = AuthSetting.objects.get(pk=obj.pk)
+                before = {
+                    "enable_local_login": old.enable_local_login,
+                    "enable_keycloak_login": old.enable_keycloak_login,
+                    "keycloak_button_label": old.keycloak_button_label,
+                    "keycloak_auto_link_enabled": old.keycloak_auto_link_enabled,
+                    "keycloak_auto_link_by": old.keycloak_auto_link_by,
+                    "keycloak_default_auto_provision": old.keycloak_default_auto_provision,
+                    "allow_superuser_local_login": old.allow_superuser_local_login,
+                    "disabled_login_message": old.disabled_login_message,
+                }
+            except AuthSetting.DoesNotExist:
+                before = {}
+        obj.updated_by = request.user
+        super().save_model(request, obj, form, change)
+        after = {
+            "enable_local_login": obj.enable_local_login,
+            "enable_keycloak_login": obj.enable_keycloak_login,
+            "keycloak_button_label": obj.keycloak_button_label,
+            "keycloak_auto_link_enabled": obj.keycloak_auto_link_enabled,
+            "keycloak_auto_link_by": obj.keycloak_auto_link_by,
+            "keycloak_default_auto_provision": obj.keycloak_default_auto_provision,
+            "allow_superuser_local_login": obj.allow_superuser_local_login,
+            "disabled_login_message": obj.disabled_login_message,
+        }
+        changed = {k: {"from": before[k], "to": after[k]} for k in before if before.get(k) != after.get(k)}
+        try:
+            from apps.audit.models import log_audit
+
+            log_audit(
+                actor=request.user,
+                action="auth_settings_update",
+                resource_type="auth_setting",
+                resource_id="1",
+                metadata={"changed": changed, "source": "django_admin"},
+            )
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------

@@ -254,19 +254,30 @@ class StudentProfileViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        created, errors = 0, []
-        with transaction.atomic():
-            for i, row in enumerate(reader, start=2):
-                row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items()}
-                try:
-                    username = row["username"]
-                    code = row["student_code"]
-                    password = row.get("password") or ""
-                    if not username or not code or not password:
-                        raise ValueError("username/student_code/password ต้องไม่ว่าง")
-                    if User.objects.filter(username__iexact=username).exists() or \
-                        StudentProfile.objects.filter(student_code=code).exists():
-                        raise ValueError("มีบัญชีหรือรหัสนักศึกษานี้อยู่แล้ว")
+        auto_prov = str(request.data.get("auto_provision_keycloak", False)).lower() in (
+            "true",
+            "1",
+            "yes",
+            "on",
+        )
+
+        created = 0
+        errors: list[dict] = []
+        provision_failed: list[dict] = []
+        filename = getattr(upload, "name", "") or ""
+
+        for i, row in enumerate(reader, start=2):
+            row = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items()}
+            try:
+                username = row["username"]
+                code = row["student_code"]
+                password = row.get("password") or ""
+                if not username or not code or not password:
+                    raise ValueError("username/student_code/password ต้องไม่ว่าง")
+                if User.objects.filter(username__iexact=username).exists() or \
+                    StudentProfile.objects.filter(student_code=code).exists():
+                    raise ValueError("มีบัญชีหรือรหัสนักศึกษานี้อยู่แล้ว")
+                with transaction.atomic():
                     user = User.objects.create_user(
                         username=username,
                         email=row.get("email", "") or "",
@@ -275,9 +286,6 @@ class StudentProfileViewSet(viewsets.ModelViewSet):
                     )
                     profile = user.student_profile
                     profile.student_code = code
-                    # Sanitize free-text cells at import as well as export
-                    # (defense in depth, spec §16): stops spreadsheet formula
-                    # payloads like =HYPERLINK(...) ever entering the system.
                     profile.first_name = sanitize_csv_value(row["first_name"])
                     profile.last_name = sanitize_csv_value(row["last_name"])
                     if program is not None:
@@ -292,21 +300,75 @@ class StudentProfileViewSet(viewsets.ModelViewSet):
                         )
                     profile.academic_year_level = year
                     profile.save()
-                    created += 1
-                except (ValueError, TypeError, KeyError) as exc:
-                    errors.append({"row": i, "message": str(exc)})
+                created += 1
+
+                if auto_prov:
+                    try:
+                        from apps.accounts.keycloak_provisioning import (
+                            KeycloakProvisionError,
+                            provision_sams_user_to_keycloak,
+                        )
+
+                        provision_sams_user_to_keycloak(
+                            sams_user=user,
+                            password_plain=password,
+                            first_name=profile.first_name,
+                            last_name=profile.last_name,
+                            email=user.email or "",
+                            request=request,
+                            source="csv",
+                            audit_row_index=i,
+                            audit_filename=filename,
+                        )
+                    except KeycloakProvisionError as exc:
+                        provision_failed.append(
+                            {
+                                "row": i,
+                                "username": username,
+                                "student_code": code,
+                                "message": exc.message,
+                            }
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        provision_failed.append(
+                            {
+                                "row": i,
+                                "username": username,
+                                "student_code": code,
+                                "message": f"ไม่สามารถ provision Keycloak ได้: {exc}",
+                            }
+                        )
+            except (ValueError, TypeError, KeyError) as exc:
+                errors.append({"row": i, "message": str(exc)})
+
         log_audit(
-            request.user, "students_import", "student_profile",
+            request.user,
+            "students_import",
+            "student_profile",
             metadata={
                 "created": created,
                 "failed": len(errors),
+                "provision_failed": len(provision_failed),
+                "auto_provision_keycloak": auto_prov,
                 "program": str(program.pk) if program else None,
                 "class_group": str(class_group.pk) if class_group else None,
             },
             request=request,
         )
-        message = f"นำเข้าสำเร็จ {created} รายการ" + (f" ล้มเหลว {len(errors)} รายการ" if errors else "")
-        return success_response({"created": created, "failed": errors}, message)
+        parts = [f"นำเข้าสำเร็จ {created} รายการ"]
+        if errors:
+            parts.append(f"ข้อมูลไม่ผ่าน {len(errors)} รายการ")
+        if provision_failed:
+            parts.append(f"Keycloak ไม่สำเร็จ {len(provision_failed)} รายการ")
+        message = " · ".join(parts) if errors or provision_failed else parts[0]
+        return success_response(
+            {
+                "created": created,
+                "failed": errors,
+                "provision_failed": provision_failed,
+            },
+            message,
+        )
 
     # -- Year-level promotion ------------------------------------------------
     def _promotion_common(self, request):
@@ -551,6 +613,7 @@ class InstructorProfileViewSet(viewsets.ModelViewSet):
                 {"success": False, "message": "รหัสผ่านไม่ผ่านเกณฑ์: " + str(exc), "code": "PASSWORD_WEAK"},
                 status=400,
             )
+        auto_prov = str(payload.get("auto_provision_keycloak", False)).lower() in ("true", "1", "yes", "on")
         try:
             with transaction.atomic():
                 user = User.objects.create_user(
@@ -567,6 +630,22 @@ class InstructorProfileViewSet(viewsets.ModelViewSet):
                 instance.last_name = to_create["last_name"]
                 instance.department = to_create["department"]
                 instance.save()
+                if auto_prov:
+                    from apps.accounts.keycloak_provisioning import KeycloakProvisionError, provision_sams_user_to_keycloak
+                    provision_sams_user_to_keycloak(
+                        sams_user=user,
+                        password_plain=to_create["password"],
+                        first_name=instance.first_name,
+                        last_name=instance.last_name,
+                        email=user.email or "",
+                        request=request,
+                        source="single",
+                    )
+        except KeycloakProvisionError as exc:
+            return Response(
+                {"success": False, "message": exc.message, "code": exc.code},
+                status=400,
+            )
         except IntegrityError:
             return Response(
                 {"success": False, "message": "มีบัญชีหรือรหัสพนักงานนี้อยู่แล้ว", "code": "DUPLICATE"},

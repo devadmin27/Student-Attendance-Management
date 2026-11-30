@@ -1,6 +1,7 @@
 """Auth + RBAC + user management tests (spec §17.1)."""
 import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
@@ -8,6 +9,8 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from apps.accounts.external_identity import ExternalIdentity
+from apps.accounts.keycloak.oidc_client import OidcUserInfo
 from apps.accounts.models import InstructorProfile, StudentProfile, User
 from apps.academics.models import AcademicTerm, ClassGroup, Program
 from apps.courses.models import Course, CourseOffering, Enrollment
@@ -677,3 +680,149 @@ class StudentStatusVocabularyTests(APITestCase):
         migration.map_status(apps, migration.FORWARD)
         profile.refresh_from_db()
         self.assertEqual(profile.status, "leave_of_absence")
+
+
+class AuthSettingTests(BaseSamsTest):
+    def test_cannot_save_both_login_methods_disabled(self):
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        res = self.client.patch(
+            "/api/v1/admin/auth-settings/",
+            {"enable_local_login": False, "enable_keycloak_login": False},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(res.data.get("success", True))
+
+    def test_local_login_blocked_for_normal_user_when_disabled_but_superuser_allowed(self):
+        from apps.accounts.models import AuthSetting
+
+        s = AuthSetting.get_solo()
+        s.enable_local_login = False
+        s.enable_keycloak_login = True
+        s.allow_superuser_local_login = True
+        s.save()
+
+        res_student = self.client.post(
+            "/api/v1/auth/login/", {"username": "s64001", "password": "Str0ngStud!Pass"}
+        )
+        self.assertEqual(res_student.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res_student.data.get("code"), "AUTH_METHOD_DISABLED")
+
+        res_admin = self.client.post(
+            "/api/v1/auth/login/", {"username": "admin1", "password": "Str0ngAdmin!Pass"}
+        )
+        self.assertEqual(res_admin.status_code, status.HTTP_200_OK)
+        self.assertTrue(res_admin.data.get("success"))
+
+    def test_keycloak_login_disabled_blocks_login_endpoint(self):
+        from apps.accounts.models import AuthSetting
+
+        s = AuthSetting.get_solo()
+        s.enable_local_login = True
+        s.enable_keycloak_login = False
+        s.save()
+
+        res = self.client.get("/api/v1/auth/keycloak/login/")
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(res.data.get("code"), "AUTH_METHOD_DISABLED")
+
+    @patch("apps.accounts.views_keycloak.exchange_code_and_verify")
+    @patch("apps.accounts.views_keycloak.get_keycloak_config")
+    def test_keycloak_auto_link_by_username_success_case_insensitive(self, mock_cfg, mock_ex):
+        from apps.accounts.keycloak.state_store import create_flow_state
+        from apps.accounts.models import AuthSetting
+
+        s = AuthSetting.get_solo()
+        s.enable_keycloak_login = True
+        s.keycloak_auto_link_enabled = True
+        s.keycloak_auto_link_by = "username"
+        s.save()
+
+        class _Cfg:
+            enabled = True
+            base_url = "http://keycloak"
+            realm = "test"
+            client_id = "sams-frontend"
+            redirect_uri = "http://localhost/api/v1/auth/keycloak/callback/"
+            issuer = "http://keycloak/realms/test"
+            jwks_uri = "http://keycloak/realms/test/protocol/openid-connect/certs"
+            scopes = "openid profile email"
+            frontend_base_url = ""
+            auto_link_by_verified_email = False
+            auto_link_allowed_domains = []
+            end_session_on_logout = False
+            post_logout_redirect_uri = None
+
+        mock_cfg.return_value = _Cfg()
+        flow = create_flow_state(None)
+        mock_ex.return_value = OidcUserInfo(
+            sub="kc-sub-username-1",
+            issuer="http://keycloak/realms/test",
+            email="",
+            email_verified=False,
+            preferred_username="S64001",
+            claims={},
+        )
+
+        res = self.client.get(f"/api/v1/auth/keycloak/callback/?state={flow.state}&code=abc")
+        self.assertEqual(res.status_code, 302)
+        self.assertIn("/auth/callback?ok=1", res["Location"])
+        self.assertTrue(
+            ExternalIdentity.objects.filter(
+                provider="keycloak", subject="kc-sub-username-1", user=self.student_user
+            ).exists()
+        )
+
+    @patch("apps.accounts.views_keycloak.exchange_code_and_verify")
+    @patch("apps.accounts.views_keycloak.get_keycloak_config")
+    def test_keycloak_auto_link_by_username_fails_if_not_unique_or_missing(self, mock_cfg, mock_ex):
+        from apps.accounts.keycloak.state_store import create_flow_state
+        from apps.accounts.models import AuthSetting
+
+        s = AuthSetting.get_solo()
+        s.enable_keycloak_login = True
+        s.keycloak_auto_link_enabled = True
+        s.keycloak_auto_link_by = "username"
+        s.save()
+
+        class _Cfg:
+            enabled = True
+            base_url = "http://keycloak"
+            realm = "test"
+            client_id = "sams-frontend"
+            redirect_uri = "http://localhost/api/v1/auth/keycloak/callback/"
+            issuer = "http://keycloak/realms/test"
+            jwks_uri = "http://keycloak/realms/test/protocol/openid-connect/certs"
+            scopes = "openid profile email"
+            frontend_base_url = "http://localhost:3000"
+            auto_link_by_verified_email = False
+            auto_link_allowed_domains = []
+            end_session_on_logout = False
+            post_logout_redirect_uri = None
+
+        mock_cfg.return_value = _Cfg()
+        flow = create_flow_state(None)
+        mock_ex.return_value = OidcUserInfo(
+            sub="kc-sub-username-2",
+            issuer="http://keycloak/realms/test",
+            email="",
+            email_verified=False,
+            preferred_username="",
+            claims={},
+        )
+        res = self.client.get(f"/api/v1/auth/keycloak/callback/?state={flow.state}&code=abc")
+        self.assertEqual(res.status_code, 302)
+        self.assertIn("error=KEYCLOAK_IDENTITY_NOT_LINKED", res["Location"])
+
+        flow2 = create_flow_state(None)
+        mock_ex.return_value = OidcUserInfo(
+            sub="kc-sub-username-3",
+            issuer="http://keycloak/realms/test",
+            email="",
+            email_verified=False,
+            preferred_username="no_such_user",
+            claims={},
+        )
+        res2 = self.client.get(f"/api/v1/auth/keycloak/callback/?state={flow2.state}&code=abc")
+        self.assertEqual(res2.status_code, 302)
+        self.assertIn("error=KEYCLOAK_IDENTITY_NOT_LINKED", res2["Location"])

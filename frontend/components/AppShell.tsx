@@ -107,6 +107,12 @@ const ADMIN_MENU: RoleMenu = {
       items: [
         { href: "/admin/users", label: "ผู้ใช้งาน", icon: "👥" },
         { href: "/admin/audit-logs", label: "บันทึกการใช้งาน", icon: "🧾" },
+        {
+          href: "/admin/settings/auth",
+          label: "ตั้งค่าการเข้าสู่ระบบ",
+          icon: "🔐",
+          dividerBefore: true,
+        },
       ],
     },
   ],

@@ -8,6 +8,7 @@ from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from apps.accounts.auth_policy import AccountStatusBlocked, blocked_login_message
+from apps.accounts.keycloak_provisioning import KeycloakProvisionError, provision_sams_user_to_keycloak
 from apps.accounts.models import (
     MAX_ACADEMIC_YEAR_LEVEL,
     InstructorProfile,
@@ -55,13 +56,22 @@ class UserCreateSerializer(serializers.ModelSerializer):
     """Admin-only user creation honouring mass-assignment protection:
     role must be explicit; password is validated, hashed, never echoed."""
 
-
     password = serializers.CharField(write_only=True, style={"input_type": "password"})
     confirm_password = serializers.CharField(write_only=True, required=False)
+    auto_provision_keycloak = serializers.BooleanField(required=False, default=False, write_only=True)
 
     class Meta:
         model = User
-        fields = ["id", "username", "email", "role", "password", "confirm_password", "is_active"]
+        fields = [
+            "id",
+            "username",
+            "email",
+            "role",
+            "password",
+            "confirm_password",
+            "is_active",
+            "auto_provision_keycloak",
+        ]
 
     def validate_role(self, value):
         roles = {choice[0] for choice in User._meta.get_field("role").choices}
@@ -83,9 +93,36 @@ class UserCreateSerializer(serializers.ModelSerializer):
     def create(self, validated):
         password = validated.pop("password")
         validated.pop("confirm_password", None)
-        user = User(**validated)
-        user.set_password(password)  # hashed storage, never plaintext
-        user.save()
+        auto_prov = bool(validated.pop("auto_provision_keycloak", False))
+        request = self.context.get("request")
+        try:
+            with transaction.atomic():
+                user = User(**validated)
+                user.set_password(password)
+                user.save()
+                if auto_prov:
+                    first_name = ""
+                    last_name = ""
+                    try:
+                        if user.role == "student":
+                            sp = user.student_profile
+                            first_name, last_name = sp.first_name, sp.last_name
+                        elif user.role == "instructor":
+                            ip = user.instructor_profile
+                            first_name, last_name = ip.first_name, ip.last_name
+                    except Exception:
+                        pass
+                    provision_sams_user_to_keycloak(
+                        sams_user=user,
+                        password_plain=password,
+                        first_name=first_name,
+                        last_name=last_name,
+                        email=user.email or "",
+                        request=request,
+                        source="single",
+                    )
+        except KeycloakProvisionError as exc:
+            raise serializers.ValidationError({"auto_provision_keycloak": exc.message})
         return user
 
 
@@ -168,6 +205,7 @@ class StudentCreateSerializer(serializers.ModelSerializer):
     class_group = DynamicQuerysetField(
         model_name="class_group", allow_null=True, required=False
     )
+    auto_provision_keycloak = serializers.BooleanField(required=False, default=False, write_only=True)
 
     class Meta:
         model = StudentProfile
@@ -175,6 +213,7 @@ class StudentCreateSerializer(serializers.ModelSerializer):
             "id", "username", "email", "password",
             "student_code", "first_name", "last_name",
             "program", "academic_year_level", "class_group", "status",
+            "auto_provision_keycloak",
         ]
 
     def __init__(self, *args, **kwargs):
@@ -197,6 +236,8 @@ class StudentCreateSerializer(serializers.ModelSerializer):
         password = validated.pop("password")
         username = validated.pop("username")
         email = validated.pop("email", "")
+        auto_prov = bool(validated.pop("auto_provision_keycloak", False))
+        request = self.context.get("request")
         try:
             with transaction.atomic():
                 with_user = User.objects.create_user(
@@ -210,7 +251,19 @@ class StudentCreateSerializer(serializers.ModelSerializer):
                 for field, value in validated.items():
                     setattr(student, field, value)
                 student.save()
+                if auto_prov:
+                    provision_sams_user_to_keycloak(
+                        sams_user=with_user,
+                        password_plain=password,
+                        first_name=student.first_name,
+                        last_name=student.last_name,
+                        email=with_user.email or "",
+                        request=request,
+                        source="single",
+                    )
                 return student
+        except KeycloakProvisionError as exc:
+            raise serializers.ValidationError({"auto_provision_keycloak": exc.message})
         except IntegrityError as exc:
             raise serializers.ValidationError("มีบัญชีหรือรหัสนักศึกษานี้อยู่แล้ว") from exc
 

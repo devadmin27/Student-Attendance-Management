@@ -9,6 +9,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from apps.accounts.auth_policy import AccountStatusBlocked, blocked_login_message
+from apps.accounts.models import AuthSetting
 from apps.accounts.serializers import MeSerializer, SAMSLoginSerializer
 from apps.audit.models import log_audit
 from apps.audit.throttles import LoginRateThrottle
@@ -60,10 +61,18 @@ class LoginView(TokenObtainPairView):
         try:
             serializer.is_valid(raise_exception=True)
         except AccountStatusBlocked as exc:
-            # Return the specific reason instead of the generic 403 title.
             return _error_response(
                 str(exc.detail), exc.default_code, status.HTTP_403_FORBIDDEN
             )
+        user = serializer.user
+        s = AuthSetting.get_solo()
+        if not s.enable_local_login:
+            if not (user.is_superuser and s.allow_superuser_local_login):
+                return _error_response(
+                    s.disabled_login_message,
+                    "AUTH_METHOD_DISABLED",
+                    status.HTTP_403_FORBIDDEN,
+                )
         data = serializer.validated_data
         refresh = data.pop("refresh")
         response = Response(

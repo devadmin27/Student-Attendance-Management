@@ -10,6 +10,10 @@ import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "ax
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000/api/v1";
 
+export function apiBaseUrl(): string {
+  return API_BASE_URL;
+}
+
 export const api: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
@@ -54,6 +58,26 @@ export interface SamsEnvelope<T> {
     previous: string | null;
     page_size: number;
   };
+}
+
+export interface AuthMethodsResponse {
+  enable_local_login: boolean;
+  enable_keycloak_login: boolean;
+  keycloak_button_label: string;
+  disabled_login_message: string;
+}
+
+export interface AuthSettingAdminResponse {
+  enable_local_login: boolean;
+  enable_keycloak_login: boolean;
+  keycloak_button_label: string;
+  keycloak_auto_link_enabled: boolean;
+  keycloak_auto_link_by: "email" | "username";
+  keycloak_default_auto_provision: boolean;
+  allow_superuser_local_login: boolean;
+  disabled_login_message: string;
+  updated_at: string;
+  updated_by?: string | null;
 }
 
 export type SamsResponse<T> = { data: T; envelope: SamsEnvelope<T> };
@@ -162,4 +186,21 @@ export async function samsRequest<T>(
     }
   }
   return { data: (response.data?.data ?? undefined) as T, envelope: response.data ?? { success: true, message: "" } };
+}
+
+export async function getAuthMethods(): Promise<AuthMethodsResponse> {
+  const res = await api.get<SamsEnvelope<AuthMethodsResponse>>("/auth/methods/");
+  return res.data.data!;
+}
+
+export async function getAdminAuthSettings(): Promise<AuthSettingAdminResponse> {
+  const res = await api.get<SamsEnvelope<AuthSettingAdminResponse>>("/admin/auth-settings/");
+  return res.data.data!;
+}
+
+export async function updateAdminAuthSettings(
+  payload: Partial<AuthSettingAdminResponse>,
+): Promise<AuthSettingAdminResponse> {
+  const res = await api.patch<SamsEnvelope<AuthSettingAdminResponse>>("/admin/auth-settings/", payload);
+  return res.data.data!;
 }

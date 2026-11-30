@@ -222,6 +222,7 @@ export default function CrudPage<T extends { id: string }>({
   filters = [],
   rowActions,
   createTitle = "เพิ่มรายการใหม่",
+  createDefaults,
   createValue,
   updateValue,
   deleteLabel = "ลบ",
@@ -242,6 +243,7 @@ export default function CrudPage<T extends { id: string }>({
   rowActions?: (row: T, refresh: () => void) => React.ReactNode; // custom (non-crud) actions
   headerExtra?: (refresh: () => void) => React.ReactNode; // extra toolbar action (gets refresh)
   createTitle?: string;
+  createDefaults?: Record<string, unknown>;
   /** Map the modal form into a create payload (e.g. split into nested objects). */
   createValue?: (values: Record<string, unknown>) => Record<string, unknown>;
   updateValue?: (values: Record<string, unknown>) => Record<string, unknown>;
@@ -385,6 +387,11 @@ export default function CrudPage<T extends { id: string }>({
             ? f.defaultValue
             : []
           : f.defaultValue ?? (f.type === "checkbox" ? true : "");
+    }
+    if (createDefaults) {
+      for (const [k, v] of Object.entries(createDefaults)) {
+        initial[k] = v;
+      }
     }
     setForm(initial);
     setEditing(null);
