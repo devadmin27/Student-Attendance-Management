@@ -1,6 +1,7 @@
 """Auth + RBAC + user management tests (spec §17.1)."""
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -8,6 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.accounts.external_identity import ExternalIdentity
 from apps.accounts.keycloak.oidc_client import OidcUserInfo
@@ -173,6 +175,44 @@ class RefreshLogoutTests(BaseSamsTest):
             HTTP_COOKIE=f"sams_refresh={response.cookies['sams_refresh'].value}",
         )
         self.assertEqual(refreshed.status_code, 401)
+
+    @patch("apps.accounts.views_keycloak.get_keycloak_config")
+    def test_local_login_logout_does_not_redirect_to_keycloak(self, mock_config):
+        mock_config.return_value = SimpleNamespace(
+            enabled=True,
+            end_session_on_logout=True,
+            base_url="https://keycloak.example.ac.th",
+            realm="scphtrang",
+            client_id="sams-api",
+            post_logout_redirect_uri="https://sams.example.ac.th/login/",
+        )
+        self._login(self.student_user, "Str0ngStud!Pass")
+        response = self.client.post("/api/v1/auth/keycloak/logout/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.data["data"]["keycloak_end_session_url"])
+
+    @patch("apps.accounts.views_keycloak.get_keycloak_config")
+    def test_keycloak_login_logout_redirects_to_end_session(self, mock_config):
+        mock_config.return_value = SimpleNamespace(
+            enabled=True,
+            end_session_on_logout=True,
+            base_url="https://keycloak.example.ac.th",
+            realm="scphtrang",
+            client_id="sams-api",
+            post_logout_redirect_uri="https://sams.example.ac.th/login/",
+        )
+        token = RefreshToken.for_user(self.student_user)
+        token["auth_method"] = "keycloak"
+        self.client.cookies["sams_refresh"] = str(token)
+        response = self.client.post("/api/v1/auth/keycloak/logout/")
+        self.assertEqual(response.status_code, 200)
+        end_url = response.data["data"]["keycloak_end_session_url"]
+        self.assertIn(
+            "https://keycloak.example.ac.th/realms/scphtrang/protocol/openid-connect/logout",
+            end_url,
+        )
+        self.assertIn("post_logout_redirect_uri=", end_url)
+        self.assertIn("client_id=sams-api", end_url)
 
 
 class RBACTests(BaseSamsTest):

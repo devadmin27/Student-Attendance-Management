@@ -144,6 +144,9 @@ class RefreshView(views.APIView):
 
         _blacklist(old)
         new = RefreshToken.for_user(user)
+        # Preserve the login method across rotations so logout keeps working
+        # the same way for Keycloak- and local-authenticated sessions.
+        new["auth_method"] = old.payload.get("auth_method", "local")
         response = Response(
             {
                 "success": True,
