@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.http import HttpResponse
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import status
@@ -13,10 +14,21 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from apps.accounts.external_identity import ExternalIdentity
 from apps.accounts.keycloak.oidc_client import OidcUserInfo
+from apps.accounts.keycloak.state_store import create_flow_state, set_flow_state_cookie
 from apps.accounts.models import InstructorProfile, StudentProfile, User
 from apps.academics.models import AcademicTerm, ClassGroup, Program
 from apps.courses.models import Course, CourseOffering, Enrollment
 from apps.attendance.models import AttendanceRecord, AttendanceSession
+
+
+def seed_flow_state(test_case, next_path: str | None = None):
+    """Put a signed OIDC state cookie on the test client, like the login view does."""
+    flow = create_flow_state(next_path)
+    response = HttpResponse()
+    set_flow_state_cookie(response, flow)
+    for morsel in response.cookies.values():
+        test_case.client.cookies[morsel.key] = morsel.value
+    return flow
 
 
 class BaseSamsTest(APITestCase):
@@ -769,7 +781,6 @@ class AuthSettingTests(BaseSamsTest):
     @patch("apps.accounts.views_keycloak.exchange_code_and_verify")
     @patch("apps.accounts.views_keycloak.get_keycloak_config")
     def test_keycloak_auto_link_by_username_success_case_insensitive(self, mock_cfg, mock_ex):
-        from apps.accounts.keycloak.state_store import create_flow_state
         from apps.accounts.models import AuthSetting
 
         s = AuthSetting.get_solo()
@@ -794,7 +805,7 @@ class AuthSettingTests(BaseSamsTest):
             post_logout_redirect_uri = None
 
         mock_cfg.return_value = _Cfg()
-        flow = create_flow_state(None)
+        flow = seed_flow_state(self)
         mock_ex.return_value = OidcUserInfo(
             sub="kc-sub-username-1",
             issuer="http://keycloak/realms/test",
@@ -816,7 +827,6 @@ class AuthSettingTests(BaseSamsTest):
     @patch("apps.accounts.views_keycloak.exchange_code_and_verify")
     @patch("apps.accounts.views_keycloak.get_keycloak_config")
     def test_keycloak_auto_link_by_username_fails_if_not_unique_or_missing(self, mock_cfg, mock_ex):
-        from apps.accounts.keycloak.state_store import create_flow_state
         from apps.accounts.models import AuthSetting
 
         s = AuthSetting.get_solo()
@@ -841,7 +851,7 @@ class AuthSettingTests(BaseSamsTest):
             post_logout_redirect_uri = None
 
         mock_cfg.return_value = _Cfg()
-        flow = create_flow_state(None)
+        flow = seed_flow_state(self)
         mock_ex.return_value = OidcUserInfo(
             sub="kc-sub-username-2",
             issuer="http://keycloak/realms/test",
@@ -854,7 +864,7 @@ class AuthSettingTests(BaseSamsTest):
         self.assertEqual(res.status_code, 302)
         self.assertIn("error=KEYCLOAK_IDENTITY_NOT_LINKED", res["Location"])
 
-        flow2 = create_flow_state(None)
+        flow2 = seed_flow_state(self)
         mock_ex.return_value = OidcUserInfo(
             sub="kc-sub-username-3",
             issuer="http://keycloak/realms/test",
@@ -866,3 +876,29 @@ class AuthSettingTests(BaseSamsTest):
         res2 = self.client.get(f"/api/v1/auth/keycloak/callback/?state={flow2.state}&code=abc")
         self.assertEqual(res2.status_code, 302)
         self.assertIn("error=KEYCLOAK_IDENTITY_NOT_LINKED", res2["Location"])
+
+    @patch("apps.accounts.views_keycloak.get_keycloak_config")
+    def test_keycloak_callback_without_state_cookie_is_invalid(self, mock_cfg):
+        from apps.accounts.models import AuthSetting
+
+        s = AuthSetting.get_solo()
+        s.enable_keycloak_login = True
+        s.save()
+        mock_cfg.return_value = SimpleNamespace(
+            enabled=True,
+            base_url="http://keycloak",
+            realm="test",
+            client_id="sams-api",
+            redirect_uri="http://localhost/api/v1/auth/keycloak/callback/",
+            issuer="http://keycloak/realms/test",
+            jwks_uri="http://keycloak/realms/test/protocol/openid-connect/certs",
+            scopes="openid profile email",
+            frontend_base_url="http://localhost:3000",
+            auto_link_by_verified_email=False,
+            auto_link_allowed_domains=[],
+            end_session_on_logout=False,
+            post_logout_redirect_uri=None,
+        )
+        res = self.client.get("/api/v1/auth/keycloak/callback/?state=missing&code=abc")
+        self.assertEqual(res.status_code, 302)
+        self.assertIn("error=KEYCLOAK_INVALID_STATE", res["Location"])
