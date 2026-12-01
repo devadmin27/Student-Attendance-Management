@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from urllib.parse import urlencode
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.http import HttpResponseRedirect
 from django.views import View
@@ -32,7 +33,12 @@ from apps.accounts.keycloak.errors import (
     KEYCLOAK_TOKEN_INVALID,
 )
 from apps.accounts.keycloak.oidc_client import OidcError, build_authorization_url, exchange_code_and_verify
-from apps.accounts.keycloak.state_store import create_flow_state, pop_flow_state
+from apps.accounts.keycloak.state_store import (
+    create_flow_state,
+    delete_flow_state_cookie,
+    pop_flow_state,
+    set_flow_state_cookie,
+)
 from apps.accounts.keycloak.user_mapping import find_user_by_keycloak_identity
 from apps.accounts.models import AuthSetting, User
 from apps.audit.models import log_audit
@@ -87,6 +93,8 @@ class KeycloakLoginView(APIView):
         url = build_authorization_url(
             cfg, state=flow.state, nonce=flow.nonce, code_challenge=code_challenge
         )
+        resp = HttpResponseRedirect(url)
+        set_flow_state_cookie(resp, flow)
         log_audit(
             actor=None,
             action="auth_keycloak_login_started",
@@ -94,7 +102,7 @@ class KeycloakLoginView(APIView):
             request=request,
             metadata={"provider": "keycloak"},
         )
-        return HttpResponseRedirect(url)
+        return resp
 
 
 class KeycloakCallbackView(View):
@@ -116,8 +124,11 @@ class KeycloakCallbackView(View):
                 params = {"error": code}
                 if next_path and next_path.startswith("/"):
                     params["next"] = next_path
-                return HttpResponseRedirect(f"{frontend_base}{callback_path}?{urlencode(params)}")
-            return _error_response(code, code, status.HTTP_400_BAD_REQUEST)
+                resp = HttpResponseRedirect(f"{frontend_base}{callback_path}?{urlencode(params)}")
+            else:
+                resp = _error_response(code, code, status.HTTP_400_BAD_REQUEST)
+            delete_flow_state_cookie(resp, request.GET.get("state") or "")
+            return resp
 
         if not cfg.enabled or not is_keycloak_configured(cfg):
             return redirect_error(KEYCLOAK_DISABLED)
@@ -131,7 +142,7 @@ class KeycloakCallbackView(View):
             return redirect_error(KEYCLOAK_INVALID_REQUEST)
 
         state = request.GET.get("state") or ""
-        stored = pop_flow_state(state)
+        stored = pop_flow_state(request, state)
         if not stored:
             log_audit(actor=None, action="auth_keycloak_login_failed", resource_type="auth", request=request, metadata={"code": KEYCLOAK_INVALID_STATE})
             return redirect_error(KEYCLOAK_INVALID_STATE)
@@ -372,6 +383,7 @@ class KeycloakCallbackView(View):
         else:
             resp = HttpResponseRedirect(f"{callback_path}?ok=1")
         _set_refresh_cookie(resp, str(refresh))
+        delete_flow_state_cookie(resp, state)
         return resp
 
 
