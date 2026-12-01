@@ -314,6 +314,9 @@ class SAMSLoginSerializer(TokenObtainPairSerializer):
         token = super().get_token(user)
         token["role"] = user.role
         token["username"] = user.username
+        # Remember how this session was established so logout only ends the
+        # Keycloak SSO session for Keycloak-authenticated logins.
+        token["auth_method"] = "local"
         return token
 
 

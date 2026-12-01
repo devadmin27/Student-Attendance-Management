@@ -358,6 +358,7 @@ class KeycloakCallbackView(View):
             return redirect_error(KEYCLOAK_ACCOUNT_STATUS_BLOCKED, next_path)
 
         refresh = RefreshToken.for_user(user)
+        refresh["auth_method"] = "keycloak"
         meta = {"provider": "keycloak", "issuer": info.issuer, "auto_linked": auto_linked}
         if link_method:
             meta["link_method"] = link_method
@@ -410,9 +411,11 @@ class KeycloakLogoutView(APIView):
         cookie_token = request.COOKIES.get(cookie_name)
         body_token = request.data.get("refresh") if hasattr(request, "data") else None
         value = body_token or cookie_token
+        auth_method = None
         if value:
             try:
                 token = RefreshToken(value)
+                auth_method = token.payload.get("auth_method")
                 _blacklist(token)
             except Exception:
                 pass
@@ -428,7 +431,15 @@ class KeycloakLogoutView(APIView):
         from apps.accounts.views_auth import _clear_refresh_cookie
 
         _clear_refresh_cookie(resp)
-        if cfg.enabled and cfg.end_session_on_logout and cfg.base_url and cfg.realm:
+        # Only end the Keycloak SSO session for sessions that actually came from
+        # Keycloak. Local accounts must log out locally and never leave SAMS.
+        if (
+            auth_method == "keycloak"
+            and cfg.enabled
+            and cfg.end_session_on_logout
+            and cfg.base_url
+            and cfg.realm
+        ):
             params = {}
             if cfg.post_logout_redirect_uri:
                 params["post_logout_redirect_uri"] = cfg.post_logout_redirect_uri
