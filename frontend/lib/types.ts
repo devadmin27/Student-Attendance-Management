@@ -742,6 +742,7 @@ export interface ReportSummaryRow {
   semester?: string | null;
   class_group_name?: string | null;
   period?: string;
+  session_date?: string;
 }
 
 export interface ReportSummaryData {
@@ -783,5 +784,99 @@ export interface LeaveSummaryData {
     other_days: number;
     total_days: number;
   }[];
+  note: string;
+}
+
+export interface StudentLeaveHistoryRow {
+  id: string;
+  leave_type: string;
+  leave_type_display: string;
+  start_date: string;
+  end_date: string;
+  days: number;
+  status: string;
+  status_display: string;
+  reason: string;
+  submitted_at: string | null;
+}
+
+export interface StudentReportDetail {
+  student: {
+    id: string;
+    student_code: string;
+    first_name: string;
+    last_name: string;
+    full_name: string;
+    program_name: string | null;
+    class_group_name: string | null;
+    academic_year_level: number | null;
+    status: string;
+    status_display: string;
+  };
+  totals: {
+    present: number;
+    late: number;
+    absent: number;
+    excused: number;
+    sessions: number;
+    records: number;
+    attendance_rate: number;
+  };
+  courses: ReportSummaryRow[];
+  monthly: ReportSummaryRow[];
+  leaves: StudentLeaveHistoryRow[];
+  leave_totals: LeaveSummaryData["totals"];
+  recent_records: {
+    id: string;
+    course_code: string;
+    course_name: string;
+    session_date: string;
+    status: AttendanceStatus;
+    status_display: string;
+    checked_in_at: string | null;
+  }[];
+  formula: string;
+  note: string;
+}
+
+export interface OfferingReportDetail {
+  offering: {
+    id: string;
+    course_code: string;
+    course_name: string;
+    academic_year: number;
+    semester: string;
+    class_group_name: string | null;
+    status: string;
+    instructors: string[];
+    enrolled: number;
+  };
+  totals: {
+    present: number;
+    late: number;
+    absent: number;
+    excused: number;
+    sessions: number;
+    records: number;
+    attendance_rate: number;
+  };
+  sessions: ReportSummaryRow[];
+  students: ReportRow[];
+  formula: string;
+  note: string;
+}
+
+export type ReportComparisonMode = "month" | "term" | "year";
+
+export interface ReportComparisonRow extends ReportSummaryRow {
+  change_rate: number | null;
+  change_absence_rate: number | null;
+  change_late_rate: number | null;
+}
+
+export interface ReportComparisonData {
+  mode: ReportComparisonMode;
+  rows: ReportComparisonRow[];
+  formula: string;
   note: string;
 }

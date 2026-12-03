@@ -22,10 +22,11 @@ from uuid import UUID
 
 from django.db.models import Count, Q
 from django.db.models.functions import TruncMonth
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
+from apps.accounts.models import StudentProfile
 from apps.attendance.models import AttendanceRecord, AttendanceSession
-from apps.courses.models import Enrollment
+from apps.courses.models import CourseOffering, Enrollment
 from apps.leaves.models import LeaveRequest
 
 ATTENDANCE_FORMULA = "(present + late) / (present + late + absent + excused) * 100"
@@ -144,8 +145,6 @@ def _session_student_filter(qs, filters: dict):
     describe the *same* student (chained joins on multi-valued relations would
     otherwise let different students satisfy different conditions).
     """
-    from apps.accounts.models import StudentProfile
-
     students = StudentProfile.objects.all()
     if "program" in filters:
         students = students.filter(program_id=filters["program"])
@@ -816,3 +815,237 @@ def program_year_comparison(user, filters: dict) -> list[dict]:
 def monthly_trend(user, filters: dict, limit: int = 12) -> list[dict]:
     rows = trend_rows(user, "month", filters)
     return rows[-limit:]
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 — historical / drill-down reports
+# ---------------------------------------------------------------------------
+COMPARISON_MODES = {"month": "month", "term": "term", "year": "academic_year"}
+
+
+def _authorize_student(user, student: StudentProfile) -> None:
+    """Admin sees everyone; instructors see their own students; students self."""
+    role = getattr(user, "role", None)
+    if role == "admin":
+        return
+    if role == "student":
+        profile = getattr(user, "student_profile", None)
+        if profile is not None and profile.pk == student.pk:
+            return
+        raise PermissionDenied("คุณดูรายงานได้เฉพาะข้อมูลของตนเอง")
+    if role == "instructor":
+        profile = getattr(user, "instructor_profile", None)
+        owns = profile is not None and student.enrollments.filter(
+            course_offering__in=CourseOffering.objects.filter(
+                Q(instructor=profile) | Q(instructors=profile)
+            )
+        ).exists()
+        if owns:
+            return
+        raise PermissionDenied("คุณดูรายงานได้เฉพาะนักศึกษาในรายวิชาที่คุณสอน")
+    raise PermissionDenied("ไม่มีสิทธิ์เข้าถึงรายงานนี้")
+
+
+def _authorize_offering(user, offering: CourseOffering) -> None:
+    if getattr(user, "role", None) == "admin":
+        return
+    if getattr(user, "role", None) == "instructor":
+        profile = getattr(user, "instructor_profile", None)
+        if profile is not None and offering.has_instructor(profile):
+            return
+        raise PermissionDenied("คุณดูรายงานได้เฉพาะรายวิชาที่คุณสอน")
+    raise PermissionDenied("ไม่มีสิทธิ์เข้าถึงรายงานนี้")
+
+
+def _instructor_name(profile) -> str:
+    name = f"{profile.first_name} {profile.last_name}".strip()
+    if name:
+        return name
+    return getattr(getattr(profile, "user", None), "username", "") or "-"
+
+
+def _serialize_leave(request: LeaveRequest) -> dict:
+    return {
+        "id": str(request.pk),
+        "leave_type": request.leave_type,
+        "leave_type_display": request.get_leave_type_display(),
+        "start_date": request.start_date.isoformat(),
+        "end_date": request.end_date.isoformat(),
+        "days": request.total_days,
+        "status": request.status,
+        "status_display": request.get_status_display(),
+        "reason": request.reason,
+        "submitted_at": request.submitted_at.isoformat()
+        if request.submitted_at
+        else None,
+    }
+
+
+def student_detail(user, student_id, filters: dict) -> dict:
+    """Individual student report (spec §4) — drill-down from any report row."""
+    student = (
+        StudentProfile.objects.select_related("program", "class_group")
+        .filter(pk=student_id)
+        .first()
+    )
+    if student is None:
+        raise NotFound("ไม่พบนักศึกษา")
+
+    _authorize_student(user, student)
+
+    scoped = {**filters, "student": str(student.pk)}
+    totals = attendance_totals(user, scoped)
+    courses = dimension_summary(user, "course", scoped)
+    monthly = trend_rows(user, "month", scoped)
+    leave_totals = leave_summary(user, scoped)["totals"]
+
+    leaves_qs = _leave_scope_filter(
+        LeaveRequest.objects.filter(student=student), scoped
+    ).order_by("-start_date", "-created_at")[:50]
+
+    records, _ = scoped_records(user, scoped)
+    recent = [
+        {
+            "id": str(record.pk),
+            "course_code": record.attendance_session.course_offering.course.course_code,
+            "course_name": record.attendance_session.course_offering.course.course_name,
+            "session_date": record.attendance_session.session_date.isoformat(),
+            "status": record.status,
+            "status_display": record.get_status_display(),
+            "checked_in_at": record.checked_in_at.isoformat()
+            if record.checked_in_at
+            else None,
+        }
+        for record in records.select_related(
+            "attendance_session__course_offering__course"
+        ).order_by("-attendance_session__session_date", "-checked_in_at")[:20]
+    ]
+
+    return {
+        "student": {
+            "id": str(student.pk),
+            "student_code": student.student_code,
+            "first_name": student.first_name,
+            "last_name": student.last_name,
+            "full_name": f"{student.first_name} {student.last_name}".strip(),
+            "program_name": student.program.program_name
+            if student.program_id
+            else None,
+            "class_group_name": student.class_group.group_name
+            if student.class_group_id
+            else None,
+            "academic_year_level": student.academic_year_level,
+            "status": student.status,
+            "status_display": student.get_status_display(),
+        },
+        "totals": totals,
+        "courses": courses,
+        "monthly": monthly,
+        "leaves": [_serialize_leave(request) for request in leaves_qs],
+        "leave_totals": leave_totals,
+        "recent_records": recent,
+        "formula": ATTENDANCE_FORMULA,
+        "note": ATTENDANCE_NOTE,
+    }
+
+
+def offering_detail(user, offering_id, filters: dict) -> dict:
+    """Course-section report with session and per-student drill-down (spec §5)."""
+    offering = (
+        CourseOffering.objects.select_related(
+            "course", "academic_term", "class_group", "instructor"
+        )
+        .filter(pk=offering_id)
+        .first()
+    )
+    if offering is None:
+        raise NotFound("ไม่พบรายวิชาที่เปิดสอน")
+
+    _authorize_offering(user, offering)
+
+    scoped = {**filters, "course_offering": str(offering.pk)}
+    totals = attendance_totals(user, scoped)
+    student_rows = student_report_queryset(user, scoped)[0]
+    students = [serialize_student_row(row) for row in student_rows]
+
+    records, _ = scoped_records(user, scoped)
+    session_rows = (
+        records.values(
+            "attendance_session_id",
+            "attendance_session__session_date",
+        )
+        .annotate(**_counts())
+        .order_by("-attendance_session__session_date")
+    )
+    sessions = [
+        _summary_row(
+            str(row["attendance_session_id"]),
+            row["attendance_session__session_date"].isoformat(),
+            row,
+            session_date=row["attendance_session__session_date"].isoformat(),
+        )
+        for row in session_rows
+    ]
+
+    instructors = []
+    if offering.instructor_id:
+        instructors.append(_instructor_name(offering.instructor))
+    for co_instructor in offering.instructors.all():
+        name = _instructor_name(co_instructor)
+        if name not in instructors:
+            instructors.append(name)
+
+    enrolled = offering.enrollments.filter(
+        enrollment_status="enrolled"
+    ).count()
+
+    return {
+        "offering": {
+            "id": str(offering.pk),
+            "course_code": offering.course.course_code,
+            "course_name": offering.course.course_name,
+            "academic_year": offering.academic_term.academic_year,
+            "semester": offering.academic_term.semester,
+            "class_group_name": offering.class_group.group_name
+            if offering.class_group_id
+            else None,
+            "status": offering.status,
+            "instructors": instructors,
+            "enrolled": enrolled,
+        },
+        "totals": totals,
+        "sessions": sessions,
+        "students": students,
+        "formula": ATTENDANCE_FORMULA,
+        "note": ATTENDANCE_NOTE,
+    }
+
+
+def comparison_rows(user, mode: str, filters: dict) -> list[dict]:
+    """Month-over-month / term-over-term / year-over-year comparison."""
+    granularity = COMPARISON_MODES.get(mode)
+    if granularity is None:
+        raise ValidationError(
+            {"mode": "ค่าที่รองรับ: " + ", ".join(COMPARISON_MODES)}
+        )
+
+    rows = trend_rows(user, granularity, filters)
+    previous = None
+    for row in rows:
+        if previous is None:
+            row["change_rate"] = None
+            row["change_absence_rate"] = None
+            row["change_late_rate"] = None
+        else:
+            row["change_rate"] = round(
+                row["attendance_rate"] - previous["attendance_rate"], 2
+            )
+            row["change_absence_rate"] = round(
+                row["absence_rate"] - previous["absence_rate"], 2
+            )
+            row["change_late_rate"] = round(
+                row["late_rate"] - previous["late_rate"], 2
+            )
+        previous = row
+    return rows
+

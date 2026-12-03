@@ -495,3 +495,197 @@ class ReportingPhase1Tests(BaseSamsTest):
         self.assertEqual(rows[0][2], "program")
         self.assertEqual(rows[0][3], "class_group")
 
+
+class ReportingPhase2Tests(BaseSamsTest):
+    """Phase 2: historical comparisons and student/offering drill-down."""
+
+    def _session(self, offering=None, session_date=None, status="closed"):
+        from datetime import timedelta
+
+        return AttendanceSession.objects.create(
+            course_offering=offering or self.offering,
+            instructor=self.instructor,
+            session_date=session_date or timezone.localdate(),
+            check_in_start=timezone.now() - timedelta(minutes=60),
+            check_in_end=timezone.now() - timedelta(minutes=40),
+            status=status,
+        )
+
+    def _closed_with(self, statuses, session_date=None):
+        session = self._session(session_date=session_date)
+        for student, record_status in statuses:
+            AttendanceRecord.objects.create(
+                attendance_session=session, student=student, status=record_status
+            )
+        return session
+
+    def _other_student(self, code="640099"):
+        from apps.accounts.models import User
+
+        user = User.objects.create_user(
+            code, f"{code}@x.ac.th", "Str0ngStud!Pass", role="student"
+        )
+        student = user.student_profile
+        student.student_code = code
+        student.first_name = "นักศึกษาอื่น"
+        student.last_name = "ไม่ลงทะเบียน"
+        student.save()
+        return user, student
+
+    def test_student_detail_totals_courses_and_records(self):
+        self._closed_with([(self.student, "present")])
+        self._closed_with([(self.student, "absent")])
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(f"/api/v1/reports/students/{self.student.pk}/")
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertEqual(data["student"]["student_code"], "640001")
+        self.assertEqual(data["student"]["program_name"], self.program.program_name)
+        self.assertEqual(data["totals"]["present"], 1)
+        self.assertEqual(data["totals"]["absent"], 1)
+        self.assertEqual(data["totals"]["sessions"], 2)
+        self.assertEqual(data["totals"]["attendance_rate"], 50.0)
+        self.assertEqual(len(data["courses"]), 1)
+        self.assertEqual(data["courses"][0]["course_code"], self.course.course_code)
+        self.assertEqual(data["courses"][0]["attendance_rate"], 50.0)
+        self.assertEqual(len(data["recent_records"]), 2)
+        self.assertEqual(
+            {row["status"] for row in data["recent_records"]},
+            {"present", "absent"},
+        )
+
+    def test_student_detail_includes_leave_history(self):
+        from apps.leaves.models import LeaveRequest
+
+        LeaveRequest.objects.create(
+            student=self.student, leave_type="sick",
+            start_date=timezone.localdate(),
+            end_date=timezone.localdate() + timezone.timedelta(days=2),
+            reason="ป่วย", status="approved",
+        )
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(f"/api/v1/reports/students/{self.student.pk}/")
+        data = response.data["data"]
+        self.assertEqual(data["leave_totals"]["sick_days"], 3)
+        self.assertEqual(len(data["leaves"]), 1)
+        self.assertEqual(data["leaves"][0]["days"], 3)
+        self.assertEqual(data["leaves"][0]["status_display"], "อนุญาต")
+
+    def test_student_detail_permissions(self):
+        other_user, other_student = self._other_student()
+
+        # Student may read their own report only.
+        self.auth_user(self.student_user, "Str0ngStud!Pass")
+        own = self.client.get(f"/api/v1/reports/students/{self.student.pk}/")
+        self.assertEqual(own.status_code, 200)
+        denied = self.client.get(f"/api/v1/reports/students/{other_student.pk}/")
+        self.assertEqual(denied.status_code, 403)
+
+        # Instructor sees enrolled students only.
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/reports/students/{self.student.pk}/"
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/reports/students/{other_student.pk}/"
+            ).status_code,
+            403,
+        )
+
+    def test_student_detail_404_for_unknown_student(self):
+        from uuid import uuid4
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(f"/api/v1/reports/students/{uuid4()}/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_offering_detail_sessions_and_students(self):
+        self._closed_with([(self.student, "present")])
+        self._closed_with([(self.student, "late")])
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(f"/api/v1/reports/offerings/{self.offering.pk}/")
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertEqual(data["offering"]["course_code"], self.course.course_code)
+        self.assertEqual(data["offering"]["enrolled"], 1)
+        self.assertTrue(data["offering"]["instructors"])
+        self.assertEqual(data["totals"]["present"], 1)
+        self.assertEqual(data["totals"]["late"], 1)
+        self.assertEqual(len(data["sessions"]), 2)
+        self.assertEqual(len(data["students"]), 1)
+        self.assertEqual(data["students"][0]["student_code"], "640001")
+        for session in data["sessions"]:
+            self.assertEqual(session["attendance_rate"], 100.0)
+
+    def test_offering_detail_permissions(self):
+        from apps.accounts.models import User
+
+        outsider = User.objects.create_user(
+            "teacher9", "t9@x.ac.th", "Str0ngTeach!Pass", role="instructor"
+        )
+
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/reports/offerings/{self.offering.pk}/"
+            ).status_code,
+            200,
+        )
+
+        self.auth_user(outsider, "Str0ngTeach!Pass")
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/reports/offerings/{self.offering.pk}/"
+            ).status_code,
+            403,
+        )
+
+    def test_comparison_month_deltas(self):
+        from datetime import date
+
+        self._closed_with([(self.student, "present")], session_date=date(2026, 1, 10))
+        self._closed_with([(self.student, "absent")], session_date=date(2026, 2, 10))
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(
+            "/api/v1/reports/attendance/comparison/", {"mode": "month"}
+        )
+        self.assertEqual(response.status_code, 200)
+        rows = response.data["data"]["rows"]
+        self.assertEqual([row["period"] for row in rows], ["2026-01", "2026-02"])
+        self.assertIsNone(rows[0]["change_rate"])
+        self.assertEqual(rows[0]["attendance_rate"], 100.0)
+        self.assertEqual(rows[1]["attendance_rate"], 0.0)
+        self.assertEqual(rows[1]["change_rate"], -100.0)
+        self.assertEqual(rows[1]["change_absence_rate"], 100.0)
+
+    def test_comparison_year_mode_and_invalid_mode(self):
+        self._closed_with([(self.student, "present")])
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        ok = self.client.get(
+            "/api/v1/reports/attendance/comparison/", {"mode": "year"}
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.data["data"]["mode"], "year")
+
+        bad = self.client.get(
+            "/api/v1/reports/attendance/comparison/", {"mode": "week"}
+        )
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(bad.data["code"], "VALIDATION_ERROR")
+
+    def test_student_cannot_read_offering_detail(self):
+        self.auth_user(self.student_user, "Str0ngStud!Pass")
+        response = self.client.get(
+            f"/api/v1/reports/offerings/{self.offering.pk}/"
+        )
+        self.assertEqual(response.status_code, 403)
+

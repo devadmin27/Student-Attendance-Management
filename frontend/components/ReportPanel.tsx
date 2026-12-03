@@ -8,9 +8,14 @@
  * data. The CSV download uses the authenticated axios client so the JWT is
  * sent with the request (a plain window.open would be rejected with 401).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { StatusBadge } from "@/components/ui";
 import DataTable, { PaginationControls } from "@/components/DataTable";
+import {
+  ComparisonPanel,
+  OfferingDetailPanel,
+  StudentDetailPanel,
+} from "@/components/ReportDrilldown";
 import { api, samsRequest, ApiError } from "@/lib/api";
 import { loadOptions, type Option } from "@/lib/options";
 import { alertError } from "@/lib/swal";
@@ -33,7 +38,7 @@ const DIMENSIONS: { value: ReportDimension; label: string }[] = [
   { value: "academic_year", label: "ปีการศึกษา" },
 ];
 
-type Mode = "students" | "summary";
+type Mode = "students" | "summary" | "comparison";
 
 export default function ReportPanel() {
   const [report, setReport] = useState<AttendanceReportData | null>(null);
@@ -47,6 +52,8 @@ export default function ReportPanel() {
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [count, setCount] = useState(0);
+  const [selectedStudent, setSelectedStudent] = useState<string | null>(null);
+  const [selectedOffering, setSelectedOffering] = useState<string | null>(null);
 
   const update = (key: string, value: string) =>
     setFilters((prev) => ({ ...prev, [key]: value }));
@@ -58,6 +65,18 @@ export default function ReportPanel() {
     }
     return params;
   };
+
+  // Stable object for the drill-down panels. Only committed filters (after
+  // pressing "แสดงรายงาน") are used, so typing in the form does not refetch
+  // an open drill-down panel on every keystroke.
+  const [appliedFilters, setAppliedFilters] = useState<Record<string, string>>({});
+  const appliedParams = useMemo(() => {
+    const params: Record<string, string> = {};
+    for (const [key, value] of Object.entries(appliedFilters)) {
+      if (value) params[key] = value;
+    }
+    return params;
+  }, [appliedFilters]);
 
   const loadStudentOptions = useCallback(async () => {
     try {
@@ -126,6 +145,10 @@ export default function ReportPanel() {
 
   const apply = async (event: React.FormEvent) => {
     event.preventDefault();
+    setAppliedFilters(filters);
+    setSelectedStudent(null);
+    setSelectedOffering(null);
+    if (mode === "comparison") return;
     setLoading(true);
     if (mode === "students") await loadStudents(filters, 1);
     else await loadSummary(filters, dimension);
@@ -134,34 +157,46 @@ export default function ReportPanel() {
   const switchMode = async (next: Mode) => {
     if (next === mode) return;
     setMode(next);
+    setSelectedStudent(null);
+    setSelectedOffering(null);
+    if (next === "comparison") {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
-    if (next === "students") await loadStudents(filters, 1);
-    else await loadSummary(filters, dimension);
+    if (next === "students") await loadStudents(appliedFilters, 1);
+    else await loadSummary(appliedFilters, dimension);
   };
 
   const changeDimension = async (next: ReportDimension) => {
     setDimension(next);
+    setSelectedOffering(null);
     setLoading(true);
-    await loadSummary(filters, next);
+    await loadSummary(appliedFilters, next);
   };
 
   const clearFilters = async () => {
     setFilters({});
+    setAppliedFilters({});
+    setSelectedStudent(null);
+    setSelectedOffering(null);
+    if (mode === "comparison") return;
     setLoading(true);
     if (mode === "students") await loadStudents({}, 1);
     else await loadSummary({}, dimension);
   };
 
   const goToPage = async (nextPage: number) => {
+    setSelectedStudent(null);
     setLoading(true);
-    await loadStudents(filters, nextPage);
+    await loadStudents(appliedFilters, nextPage);
   };
 
   const exportCsv = async () => {
     setExporting(true);
     try {
       const response = await api.get("/reports/attendance/export/", {
-        params: buildParams(filters),
+        params: appliedParams,
         responseType: "blob",
       });
       const url = URL.createObjectURL(new Blob([response.data], { type: "text/csv;charset=utf-8" }));
@@ -201,6 +236,15 @@ export default function ReportPanel() {
           }`}
         >
           สรุปตามมิติ
+        </button>
+        <button
+          type="button"
+          onClick={() => void switchMode("comparison")}
+          className={`rounded-lg px-4 py-2 text-sm font-medium ${
+            mode === "comparison" ? "bg-blue-700 text-white" : "border border-slate-300 text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          เปรียบเทียบช่วงเวลา
         </button>
         {mode === "summary" && (
           <select
@@ -378,6 +422,8 @@ export default function ReportPanel() {
 
       {loading ? (
         <p className="animate-pulse text-slate-500">กำลังคำนวณรายงานจากฐานข้อมูลจริง…</p>
+      ) : mode === "comparison" ? (
+        <ComparisonPanel params={appliedParams} />
       ) : mode === "students" ? (
         !report ? (
           <p className="text-sm text-slate-500">ไม่มีข้อมูลรายงาน</p>
@@ -449,8 +495,24 @@ export default function ReportPanel() {
               ]}
               rows={report.rows.map((r) => ({ ...r, id: r.student_id }))}
               emptyMessage="ยังไม่มีรายการ — ลองปรับช่วงวันที่หรือรายวิชาที่เลือก"
+              renderActions={(row) => (
+                <button
+                  type="button"
+                  onClick={() => setSelectedStudent(row.id)}
+                  className="rounded-lg border border-blue-200 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50"
+                >
+                  ดูรายละเอียด
+                </button>
+              )}
             />
             <PaginationControls page={page} pages={pages} count={count} onChange={(next) => void goToPage(next)} />
+            {selectedStudent && (
+              <StudentDetailPanel
+                studentId={selectedStudent}
+                params={appliedParams}
+                onClose={() => setSelectedStudent(null)}
+              />
+            )}
           </>
         )
       ) : !summary ? (
@@ -507,7 +569,35 @@ export default function ReportPanel() {
             ]}
             rows={summaryRows}
             emptyMessage="ยังไม่มีข้อมูลตามตัวกรองที่เลือก"
+            renderActions={
+              dimension === "course"
+                ? (row) => (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOffering(row.id)}
+                      className="rounded-lg border border-emerald-200 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                    >
+                      เจาะดูรายวิชา
+                    </button>
+                  )
+                : undefined
+            }
           />
+          {selectedOffering && (
+            <OfferingDetailPanel
+              offeringId={selectedOffering}
+              params={appliedParams}
+              onClose={() => setSelectedOffering(null)}
+              onSelectStudent={(studentId) => setSelectedStudent(studentId)}
+            />
+          )}
+          {selectedStudent && (
+            <StudentDetailPanel
+              studentId={selectedStudent}
+              params={appliedParams}
+              onClose={() => setSelectedStudent(null)}
+            />
+          )}
         </>
       )}
     </div>

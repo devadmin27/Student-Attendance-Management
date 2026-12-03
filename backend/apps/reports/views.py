@@ -7,6 +7,7 @@ leave rows at request time (no mock data, no denormalised summaries).
 from django.http import HttpResponse
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
 from apps.audit.models import log_audit
@@ -129,6 +130,71 @@ class AttendanceTrendsView(APIView):
                 "note": services.ATTENDANCE_NOTE,
             },
             "โหลดแนวโน้มการเข้าเรียนสำเร็จ",
+        )
+
+
+class AttendanceComparisonView(APIView):
+    """Month-over-month / term-over-term / year-over-year comparison."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="เปรียบเทียบอัตราการเข้าเรียนระหว่างช่วงเวลา",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        mode = (request.query_params.get("mode") or "month").strip()
+        rows = services.comparison_rows(request.user, mode, filters)
+        return success_response(
+            {
+                "mode": mode,
+                "rows": rows,
+                "formula": services.ATTENDANCE_FORMULA,
+                "note": services.ATTENDANCE_NOTE,
+            },
+            "โหลดข้อมูลเปรียบเทียบสำเร็จ",
+        )
+
+
+class StudentReportDetailView(APIView):
+    """Individual student drill-down (spec §4).
+
+    Admins see any student, instructors only students enrolled in their own
+    offerings, and students only themselves.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="รายงานรายละเอียดนักศึกษา (รายวิชา/แนวโน้ม/ประวัติการลา)",
+    )
+    def get(self, request, student_id):
+        filters = services.parse_filters(request.query_params)
+        return success_response(
+            services.student_detail(request.user, student_id, filters),
+            "โหลดรายละเอียดนักศึกษาสำเร็จ",
+        )
+
+
+class OfferingReportDetailView(APIView):
+    """Course-section drill-down: sessions + enrolled students (spec §5)."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="รายงานรายวิชาที่เปิดสอน (คาบเรียนและรายนักศึกษา)",
+    )
+    def get(self, request, offering_id):
+        filters = services.parse_filters(request.query_params)
+        return success_response(
+            services.offering_detail(request.user, offering_id, filters),
+            "โหลดรายละเอียดรายวิชาสำเร็จ",
         )
 
 
