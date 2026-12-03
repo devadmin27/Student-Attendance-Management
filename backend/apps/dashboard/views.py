@@ -9,9 +9,10 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import InstructorProfile, StudentProfile, User
 from apps.academics.models import AcademicTerm, Program
-from apps.schedules.models import ClassSchedule
 from apps.attendance.models import AttendanceRecord, AttendanceSession
 from apps.courses.models import Course, CourseOffering
+from apps.reports import services as report_services
+from apps.schedules.models import ClassSchedule
 from common.permissions import IsAdmin, IsInstructor, RoleRequired
 from common.responses import success_response
 
@@ -52,15 +53,15 @@ class AdminDashboardView(APIView):
 
     @extend_schema(responses=DashboardDataSerializer, summary="แดชบอร์ดผู้ดูแลระบบ")
     def get(self, request):
-        # Last 14 days daily check-in count (daily trend used by charts)
+        # Last 14 days of attended (present + late) records in closed sessions.
         now = timezone.now()
         start = (now - timedelta(days=13)).date()
         daily = (
             AttendanceRecord.objects.filter(
                 attendance_session__status="closed",
                 checked_in_at__date__gte=start,
+                status__in=["present", "late"],
             )
-            .exclude(status="absent")
             .values("checked_in_at__date")
             .annotate(present=Count("id"))
             .order_by("checked_in_at__date")
@@ -69,10 +70,6 @@ class AdminDashboardView(APIView):
             {"date": row["checked_in_at__date"].isoformat(), "count": row["present"]}
             for row in daily
         ]
-        breakdown = dict(
-            AttendanceRecord.objects.values_list("status")
-            .annotate(c=Count("id"))
-        )
         # Program enrollment mix — real counts from course data.
         program_mix = [
             {"program": row["program__program_name"], "students": row["c"]}
@@ -82,13 +79,25 @@ class AdminDashboardView(APIView):
         ]
         # High-absence courses — bottom 5 by rate among closed sessions.
         high_absence = _high_absence_courses(request.user)
+
+        attendance = report_services.attendance_totals(request.user, {})
+        leave = report_services.leave_summary(request.user, {})["totals"]
+
         data = admin_summary()
         data.update(
             {
                 "daily_trend": trend,
-                "status_breakdown": breakdown,
+                "status_breakdown": report_services.status_breakdown(request.user, {}),
                 "program_students": program_mix,
                 "high_absence_courses": high_absence,
+                # Reporting/Analytics Phase 1 — real, closed-session aggregates.
+                "overall_attendance_rate": attendance["attendance_rate"],
+                "attendance_totals": attendance,
+                "leave_totals": leave,
+                "monthly_trend": report_services.monthly_trend(request.user, {}),
+                "program_year_comparison": report_services.program_year_comparison(
+                    request.user, {}
+                ),
             }
         )
         return success_response(data, "โหลดภาพรวมระบบสำเร็จ")
@@ -143,23 +152,25 @@ class InstructorDashboardView(APIView):
                     "open_session_id": None,
                     "total_records": 0,
                     "total_absent": 0,
+                    "sessions_closed": 0,
+                    "attendance_rate": 0.0,
                     "status_breakdown": {},
                 },
                 "โหลดแดชบอร์ดอาจารย์สำเร็จ",
             )
-        offerings = CourseOffering.objects.filter(instructor=profile).select_related("course", "academic_term")
-        sessions_today = AttendanceSession.objects.filter(
-            course_offering__instructor=profile,
-            session_date=timezone.localdate(),
+        own_offerings = Q(instructor=profile) | Q(instructors=profile)
+        offerings = CourseOffering.objects.filter(own_offerings).distinct().select_related(
+            "course", "academic_term"
         )
+        sessions_today = AttendanceSession.objects.filter(
+            own_offerings,
+            session_date=timezone.localdate(),
+        ).distinct()
         open_session = sessions_today.filter(Q(status="open") | Q(status="paused")).first()
-        total_records = AttendanceRecord.objects.filter(
-            attendance_session__course_offering__instructor=profile,
-        ).count()
-        total_absent = AttendanceRecord.objects.filter(
-            attendance_session__course_offering__instructor=profile,
-            status="absent",
-        ).count()
+        records = AttendanceRecord.objects.filter(
+            attendance_session__course_offering__in=offerings
+        )
+        attendance = report_services.attendance_totals(request.user, {})
         data = {
             "offerings": [
                 {
@@ -174,13 +185,11 @@ class InstructorDashboardView(APIView):
             ],
             "sessions_today": sessions_today.count(),
             "open_session_id": str(open_session.pk) if open_session else None,
-            "total_records": total_records,
-            "total_absent": total_absent,
-            "status_breakdown": dict(
-                AttendanceRecord.objects.filter(
-                    attendance_session__course_offering__instructor=profile,
-                ).values_list("status").annotate(c=Count("id"))
-            ),
+            "total_records": records.count(),
+            "total_absent": records.filter(status="absent").count(),
+            "sessions_closed": attendance["sessions"],
+            "attendance_rate": attendance["attendance_rate"],
+            "status_breakdown": report_services.status_breakdown(request.user, {}),
         }
         return success_response(data, "โหลดแดชบอร์ดอาจารย์สำเร็จ")
 
@@ -201,6 +210,8 @@ class StudentDashboardView(APIView):
                     "courses": [],
                     "schedules": [],
                     "statistics": {"present": 0, "late": 0, "absent": 0, "excused": 0},
+                    "attendance_rate": 0.0,
+                    "sessions_counted": 0,
                     "recent_records": [],
                     "current_term": None,
                 },
@@ -216,6 +227,13 @@ class StudentDashboardView(APIView):
             course_offering__in=active_offerings,
             status="active",
         ).select_related("course_offering", "course_offering__course").order_by("weekday", "start_time")
+        statistics = {
+            "present": my_records.filter(status="present").count(),
+            "late": my_records.filter(status="late").count(),
+            "absent": my_records.filter(status="absent").count(),
+            "excused": my_records.filter(status="excused").count(),
+        }
+        attendance = report_services.attendance_totals(request.user, {})
         data = {
             "profile": {
                 "student_code": profile.student_code,
@@ -252,12 +270,9 @@ class StudentDashboardView(APIView):
                 }
                 for s in schedules
             ],
-            "statistics": {
-                "present": my_records.filter(status="present").count(),
-                "late": my_records.filter(status="late").count(),
-                "absent": my_records.filter(status="absent").count(),
-                "excused": my_records.filter(status="excused").count(),
-            },
+            "statistics": statistics,
+            "attendance_rate": attendance["attendance_rate"],
+            "sessions_counted": attendance["sessions"],
             "recent_records": [
                 {
                     "course_code": r.attendance_session.course_offering.course.course_code,

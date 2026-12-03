@@ -609,6 +609,19 @@ export interface AdminDashboardData {
     absent_count: number;
     absence_rate: number;
   }[];
+  overall_attendance_rate: number;
+  attendance_totals: {
+    present: number;
+    late: number;
+    absent: number;
+    excused: number;
+    sessions: number;
+    records: number;
+    attendance_rate: number;
+  };
+  leave_totals: LeaveSummaryData["totals"];
+  monthly_trend: ReportSummaryRow[];
+  program_year_comparison: ReportSummaryRow[];
 }
 
 export interface InstructorDashboardData {
@@ -624,6 +637,8 @@ export interface InstructorDashboardData {
   open_session_id: string | null;
   total_records: number;
   total_absent: number;
+  sessions_closed: number;
+  attendance_rate: number;
   status_breakdown: Partial<Record<AttendanceStatus, number>>;
 }
 
@@ -656,6 +671,8 @@ export interface StudentDashboardData {
     status: string;
   }[];
   statistics: Record<AttendanceStatus, number>;
+  attendance_rate: number;
+  sessions_counted: number;
   recent_records: {
     course_code: string;
     session_date: string;
@@ -677,6 +694,9 @@ export interface ReportRow {
   student_id: string;
   student_code: string;
   student_name: string;
+  program_name: string | null;
+  class_group_name: string | null;
+  academic_year_level: number | null;
   present: number;
   late: number;
   absent: number;
@@ -689,5 +709,79 @@ export interface AttendanceReportData {
   rows: ReportRow[];
   total_closed_sessions: number;
   formula: string;
+  note: string;
+}
+
+export type ReportDimension =
+  | "course"
+  | "class_group"
+  | "program"
+  | "month"
+  | "term"
+  | "academic_year";
+
+export type ReportGranularity = "month" | "term" | "academic_year";
+
+export interface ReportSummaryRow {
+  key: string;
+  label: string;
+  sublabel?: string;
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  sessions: number;
+  students: number;
+  attendance_rate: number;
+  absence_rate: number;
+  late_rate: number;
+  enrolled?: number;
+  course_code?: string;
+  course_name?: string;
+  academic_year?: number | null;
+  semester?: string | null;
+  class_group_name?: string | null;
+  period?: string;
+}
+
+export interface ReportSummaryData {
+  dimension: ReportDimension;
+  rows: ReportSummaryRow[];
+  formula: string;
+  note: string;
+}
+
+export interface ReportTrendData {
+  granularity: ReportGranularity;
+  rows: ReportSummaryRow[];
+  formula: string;
+  note: string;
+}
+
+export interface LeaveSummaryData {
+  totals: {
+    sick_days: number;
+    personal_days: number;
+    other_days: number;
+    total_days: number;
+    approved_requests: number;
+    pending_requests: number;
+    submitted_requests: number;
+    rejected_requests: number;
+  };
+  by_month: {
+    month: string;
+    sick_days: number;
+    personal_days: number;
+    other_days: number;
+    total_days: number;
+  }[];
+  by_program: {
+    program: string;
+    sick_days: number;
+    personal_days: number;
+    other_days: number;
+    total_days: number;
+  }[];
   note: string;
 }

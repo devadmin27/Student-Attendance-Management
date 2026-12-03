@@ -101,6 +101,98 @@ export default function AdminDashboardPage() {
             />
           </div>
 
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <StatCard
+              label="อัตราการเข้าเรียนรวม"
+              value={`${data.overall_attendance_rate.toFixed(2)}%`}
+              hint={`${data.attendance_totals.sessions} คาบปิด · ${data.attendance_totals.records} รายการ`}
+              tone={
+                data.overall_attendance_rate >= 80
+                  ? "green"
+                  : data.overall_attendance_rate >= 60
+                    ? "amber"
+                    : "red"
+              }
+            />
+            <StatCard
+              label="ขาดเรียน"
+              value={data.attendance_totals.absent}
+              hint={`มาสาย ${data.attendance_totals.late} รายการ`}
+              tone="red"
+            />
+            <StatCard
+              label="ลาป่วย (อนุมัติแล้ว)"
+              value={`${data.leave_totals.sick_days} วัน`}
+              hint={`ลากิจ ${data.leave_totals.personal_days} วัน · ลาอื่น ๆ ${data.leave_totals.other_days} วัน`}
+              tone="green"
+            />
+            <StatCard
+              label="คำร้องลารอพิจารณา"
+              value={data.leave_totals.pending_requests}
+              hint={`อนุมัติ ${data.leave_totals.approved_requests} · ไม่อนุมัติ ${data.leave_totals.rejected_requests}`}
+              tone="amber"
+            />
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h2 className="mb-3 text-sm font-semibold text-slate-800">
+              แนวโน้มอัตราการเข้าเรียนรายเดือน (คาบที่ปิดแล้ว)
+            </h2>
+            {data.monthly_trend.length === 0 ? (
+              <p className="py-10 text-center text-sm text-slate-500">ยังไม่มีข้อมูลรายเดือน</p>
+            ) : (
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={data.monthly_trend}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="period" fontSize={11} />
+                    <YAxis domain={[0, 100]} fontSize={11} tickFormatter={(v: number) => `${v}%`} />
+                    <Tooltip formatter={(value) => [`${value}%`, "อัตราการเข้าเรียน"]} />
+                    <Line type="monotone" dataKey="attendance_rate" stroke="#059669" strokeWidth={2} dot />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h2 className="mb-3 text-sm font-semibold text-slate-800">
+              เปรียบเทียบอัตราการเข้าเรียนตามหลักสูตรและปีการศึกษา
+            </h2>
+            {data.program_year_comparison.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">ยังไม่มีข้อมูลเปรียบเทียบ</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-200 text-xs text-slate-500">
+                    <tr>
+                      <th className="px-2 py-2">หลักสูตร</th>
+                      <th className="px-2 py-2">ปีการศึกษา</th>
+                      <th className="px-2 py-2">คาบ</th>
+                      <th className="px-2 py-2">รายการ</th>
+                      <th className="px-2 py-2">อัตราการเข้าเรียน</th>
+                      <th className="px-2 py-2">อัตราการขาด</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.program_year_comparison.map((row) => (
+                      <tr key={row.key} className="border-b border-slate-100 last:border-0">
+                        <td className="px-2 py-2 font-medium text-slate-800">{row.label}</td>
+                        <td className="px-2 py-2 tabular-nums">{row.academic_year ?? "-"}</td>
+                        <td className="px-2 py-2 tabular-nums">{row.sessions}</td>
+                        <td className="px-2 py-2 tabular-nums">{row.present + row.late + row.absent + row.excused}</td>
+                        <td className="px-2 py-2 font-semibold tabular-nums text-emerald-700">
+                          {row.attendance_rate.toFixed(2)}%
+                        </td>
+                        <td className="px-2 py-2 tabular-nums text-red-700">{row.absence_rate.toFixed(2)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="mb-3 text-sm font-semibold text-slate-800">
               แนวโน้มการเช็คชื่อรายวัน (14 วันล่าสุด — นับคาบที่ปิดแล้ว)

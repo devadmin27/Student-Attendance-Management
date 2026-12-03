@@ -1,137 +1,152 @@
-"""Attendance reports with server-side filtering and CSV export (spec §11)."""
-from django.db.models import Count, Q
-from django.http import HttpResponse
-from drf_spectacular.utils import extend_schema, OpenApiResponse
-from rest_framework import viewsets, serializers
-from rest_framework.views import APIView
-from rest_framework import status
+"""Attendance reports with server-side filtering, aggregation and CSV export.
 
-from apps.attendance.models import AttendanceRecord, AttendanceSession
+Phase 1 of the Reporting/Analytics module. All figures come from
+``apps.reports.services`` which derives them from authoritative attendance and
+leave rows at request time (no mock data, no denormalised summaries).
+"""
+from django.http import HttpResponse
+from drf_spectacular.utils import extend_schema
+from rest_framework import serializers
+from rest_framework.views import APIView
+
 from apps.audit.models import log_audit
 from common.csvutils import rows_to_csv_bytes
-from common.permissions import IsAdminOrInstructor, RoleRequired
-from common.responses import success_response
+from common.pagination import StandardPagination
+from common.permissions import IsAdmin, IsAdminOrInstructor
+from common.responses import paginated_success_response, success_response
+
+from . import services
 
 
 class AttendanceReportDataSerializer(serializers.Serializer):
     data = serializers.JSONField(help_text="รายงานอัตราการเข้าเรียนตามสูตร spec §11.1")
 
 
-class CsvExportSerializer(serializers.Serializer):
-    success = serializers.BooleanField()
+class ReportQuerySerializer(serializers.Serializer):
+    """Documented query parameters for report endpoints (schema only)."""
 
-
-def _term_scope_filter(params):
-    """Build record filters from query params (server-side filtering)."""
-    from django.db.models import Q as _Q
-
-    filters = _Q()
-    offering = params.get("course_offering")
-    if offering:
-        filters &= _Q(attendance_session__course_offering_id=offering)
-    term = params.get("term")
-    if term:
-        filters &= _Q(attendance_session__course_offering__academic_term_id=term)
-    program = params.get("program")
-    if program:
-        filters &= _Q(student__program_id=program)
-    group = params.get("class_group")
-    if group:
-        filters &= _Q(student__class_group_id=group)
-    student = params.get("student")
-    if student:
-        filters &= _Q(student_id=student)
-    date_from = params.get("date_from")
-    if date_from:
-        filters &= _Q(attendance_session__session_date__gte=date_from)
-    date_to = params.get("date_to")
-    if date_to:
-        filters &= _Q(attendance_session__session_date__lte=date_to)
-    return filters
+    course_offering = serializers.UUIDField(required=False)
+    term = serializers.UUIDField(required=False)
+    course = serializers.UUIDField(required=False)
+    program = serializers.UUIDField(required=False)
+    class_group = serializers.UUIDField(required=False)
+    student = serializers.UUIDField(required=False)
+    search = serializers.CharField(required=False)
+    academic_year = serializers.IntegerField(required=False)
+    semester = serializers.ChoiceField(choices=["1", "2", "3"], required=False)
+    class_year = serializers.IntegerField(required=False)
+    month = serializers.CharField(required=False, help_text="YYYY-MM")
+    date_from = serializers.DateField(required=False)
+    date_to = serializers.DateField(required=False)
+    page = serializers.IntegerField(required=False)
+    page_size = serializers.IntegerField(required=False)
 
 
 class AttendanceReportView(APIView):
     """Per-student report — only CLOSED sessions count toward rates.
 
-    Attendance-rate formula (spec §11.1):
+    Attendance-rate formula:
       rate = (present + late) / (present + late + absent + excused) * 100
       — Open/Cancelled/Scheduled sessions are excluded entirely.
     """
 
     permission_classes = [IsAdminOrInstructor]
 
-    @extend_schema(responses=AttendanceReportDataSerializer, summary="รายงานอัตราการเข้าเรียน (นับเฉพาะคาบปิดแล้ว)")
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="รายงานอัตราการเข้าเรียนรายนักศึกษา (นับเฉพาะคาบปิดแล้ว)",
+    )
     def get(self, request):
-        user = request.user
-        qs = AttendanceSession.objects.filter(status="closed")
-        if user.role == "instructor" and getattr(user, "instructor_profile", None):
-            qs = qs.filter(course_offering__instructor=user.instructor_profile)
-        from django.db.models import Q as _Q
+        filters = services.parse_filters(request.query_params)
+        queryset, total_sessions = services.student_report_queryset(
+            request.user, filters
+        )
 
-        # Sessions included per the formula — none of the open ones
-        offering = request.query_params.get("course_offering")
-        if offering:
-            qs = qs.filter(course_offering_id=offering)
-        term = request.query_params.get("term")
-        if term:
-            qs = qs.filter(course_offering__academic_term_id=term)
-        program = request.query_params.get("program")
-        if program:
-            qs = qs.filter(course_offering__class_group__program_id=program)
-        group = request.query_params.get("class_group")
-        if group:
-            qs = qs.filter(course_offering__class_group_id=group)
-        date_from = request.query_params.get("date_from")
-        if date_from:
-            qs = qs.filter(session_date__gte=date_from)
-        date_to = request.query_params.get("date_to")
-        if date_to:
-            qs = qs.filter(session_date__lte=date_to)
-        student = request.query_params.get("student")
-        if student:
-            qs = qs.filter(course_offering__enrollments__student_id=student)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        rows = [
+            services.serialize_student_row(row)
+            for row in (page if page is not None else queryset)
+        ]
+        payload = {
+            "rows": rows,
+            "total_closed_sessions": total_sessions,
+            "formula": services.ATTENDANCE_FORMULA,
+            "note": services.ATTENDANCE_NOTE,
+        }
+        if page is not None:
+            return paginated_success_response(
+                payload, paginator, "โหลดรายงานการเข้าเรียนสำเร็จ"
+            )
+        return success_response(payload, "โหลดรายงานการเข้าเรียนสำเร็จ")
 
-        records = AttendanceRecord.objects.filter(
-            attendance_session_id__in=qs.values("id"),
-        ).values(
-            "student_id",
-            "student__student_code",
-            "student__first_name",
-            "student__last_name",
-        ).annotate(
-            present=Count("id", filter=Q(status="present")),
-            late=Count("id", filter=Q(status="late")),
-            absent=Count("id", filter=Q(status="absent")),
-            excused=Count("id", filter=Q(status="excused")),
-        ).order_by("student__student_code")
 
-        # Denominator: total eligible sessions found across the filter — same
-        # count for every student in the same cohort (they are all enrolled).
-        total_eligible = qs.count()
-        rows = []
-        for r in records:
-            attended = r["present"] + r["late"]
-            denominator = r["present"] + r["late"] + r["absent"] + r["excused"]
-            rate = round(attended / denominator * 100, 2) if denominator else 0.0
-            rows.append({
-                "student_id": str(r["student_id"]),
-                "student_code": r["student__student_code"],
-                "student_name": f"{r['student__first_name']} {r['student__last_name']}",
-                "present": r["present"],
-                "late": r["late"],
-                "absent": r["absent"],
-                "excused": r["excused"],
-                "eligible_sessions": denominator or 0,
-                "attendance_rate": rate,
-            })
+class AttendanceReportSummaryView(APIView):
+    """Aggregated report by course / class group / program / month / term / year."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="รายงานสรุปการเข้าเรียนตามมิติ",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        dimension = (request.query_params.get("dimension") or "course").strip()
+        rows = services.dimension_summary(request.user, dimension, filters)
         return success_response(
             {
+                "dimension": dimension,
                 "rows": rows,
-                "total_closed_sessions": total_eligible,
-                "formula": "(present + late) / (present + late + absent + excused) * 100",
-                "note": "นับเฉพาะคาบปิดแล้ว; คาบที่เปิดอยู่/ยกเลิกไม่นับ",
+                "formula": services.ATTENDANCE_FORMULA,
+                "note": services.ATTENDANCE_NOTE,
             },
-            "โหลดรายงานการเข้าเรียนสำเร็จ",
+            "โหลดรายงานสรุปสำเร็จ",
+        )
+
+
+class AttendanceTrendsView(APIView):
+    """Monthly / term / academic-year attendance trends."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="แนวโน้มการเข้าเรียนตามช่วงเวลา",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        granularity = (request.query_params.get("granularity") or "month").strip()
+        rows = services.trend_rows(request.user, granularity, filters)
+        return success_response(
+            {
+                "granularity": granularity,
+                "rows": rows,
+                "formula": services.ATTENDANCE_FORMULA,
+                "note": services.ATTENDANCE_NOTE,
+            },
+            "โหลดแนวโน้มการเข้าเรียนสำเร็จ",
+        )
+
+
+class LeaveSummaryView(APIView):
+    """Approved leave statistics (days by type / month / program)."""
+
+    permission_classes = [IsAdmin]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="สรุปสถิติการลา (เฉพาะคำร้องที่อนุมัติแล้ว)",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        return success_response(
+            services.leave_summary(request.user, filters),
+            "โหลดสถิติการลาสำเร็จ",
         )
 
 
@@ -141,26 +156,54 @@ class AttendanceReportExportView(APIView):
     permission_classes = [IsAdminOrInstructor]
 
     @extend_schema(
+        parameters=[ReportQuerySerializer],
         responses={(200, "text/csv"): None},
         summary="ส่งออกรายงาน CSV (ป้องกัน formula injection)",
     )
     def get(self, request):
-        report = AttendanceReportView()
-        report.request = request
-        # Reuse the same computation
-        data = report.get(request).data
-        rows = data["data"]["rows"]
+        filters = services.parse_filters(request.query_params)
+        rows = services.student_report_rows(request.user, filters)
         csv_bytes = rows_to_csv_bytes(
-            ["student_code", "name", "present", "late", "absent", "excused", "eligible_sessions", "attendance_rate_%"],
+            [
+                "student_code",
+                "name",
+                "program",
+                "class_group",
+                "present",
+                "late",
+                "absent",
+                "excused",
+                "eligible_sessions",
+                "attendance_rate_%",
+            ],
             [
                 [
-                    r["student_code"], r["student_name"], r["present"], r["late"],
-                    r["absent"], r["excused"], r["eligible_sessions"], r["attendance_rate"],
+                    row["student_code"],
+                    row["student_name"],
+                    row["program_name"],
+                    row["class_group_name"],
+                    row["present"],
+                    row["late"],
+                    row["absent"],
+                    row["excused"],
+                    row["eligible_sessions"],
+                    row["attendance_rate"],
                 ]
-                for r in rows
+                for row in rows
             ],
         )
-        log_audit(request.user, "report_export", "attendance_report", request=request)
+        log_audit(
+            request.user,
+            "report_export",
+            "attendance_report",
+            metadata={
+                "filters": {
+                    key: str(value) for key, value in filters.items()
+                },
+                "row_count": len(rows),
+            },
+            request=request,
+        )
         response = HttpResponse(csv_bytes, content_type="text/csv; charset=utf-8")
         response["Content-Disposition"] = (
             'attachment; filename="attendance_report.csv"'
