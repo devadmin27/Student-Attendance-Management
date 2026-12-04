@@ -77,4 +77,15 @@ urlpatterns = [
         views.InterventionHistoryView.as_view(),
         name="report-intervention-history",
     ),
+    # Phase 4 — role dashboards
+    path(
+        "reports/dashboard/role/",
+        views.RoleDashboardView.as_view(),
+        name="report-dashboard-role",
+    ),
+    path(
+        "reports/dashboard/executive/",
+        views.ExecutiveDashboardView.as_view(),
+        name="report-dashboard-executive",
+    ),
 ]

@@ -880,3 +880,255 @@ export interface ReportComparisonData {
   formula: string;
   note: string;
 }
+
+
+// ---- Reporting Phase 4: risk, interventions & role dashboards ----
+export type RiskLevel = "normal" | "monitoring" | "at_risk" | "high_risk";
+export type RiskLevelFilter = "all" | RiskLevel;
+
+export interface RiskReason {
+  code: string;
+  label: string;
+  value: number;
+}
+
+export interface RiskIndicators {
+  consecutive_absences: number;
+  frequent_absences: number;
+  course_absences: number;
+  low_rate_courses: number;
+  decline_points: number;
+  late_count: number;
+}
+
+export interface RiskCounts {
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  approved_leave: number;
+  pending_leave: number;
+  sessions: number;
+}
+
+export interface RiskLevelCounts {
+  normal: number;
+  monitoring: number;
+  at_risk: number;
+  high_risk: number;
+}
+
+export interface RiskThresholds {
+  normal_threshold: number;
+  monitoring_threshold: number;
+  at_risk_threshold: number;
+  consecutive_absence_threshold: number;
+  frequent_absence_days: number;
+  frequent_absence_threshold: number;
+  course_absence_threshold: number;
+  late_threshold: number;
+  decline_threshold_points: number;
+}
+
+export interface RiskCourseRow {
+  course_offering_id: string;
+  course_code: string;
+  course_name: string;
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  approved_leave: number;
+  pending_leave: number;
+  sessions: number;
+  attendance_rate: number;
+}
+
+export interface RiskMonthlyRow {
+  period: string;
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  approved_leave: number;
+  pending_leave: number;
+  sessions: number;
+  attendance_rate: number;
+}
+
+export interface RiskRow {
+  student_id: string;
+  student_code: string;
+  student_name: string;
+  program_id: string | null;
+  program_name: string | null;
+  class_group_id: string | null;
+  class_group_name: string | null;
+  academic_year_level: number | null;
+  counts: RiskCounts;
+  attendance_rate: number;
+  risk_level: RiskLevel;
+  risk_level_display: string;
+  reasons: RiskReason[];
+  indicators: RiskIndicators;
+  courses: RiskCourseRow[];
+  monthly: RiskMonthlyRow[];
+  rule: RiskThresholds;
+  formula: string;
+  note: string;
+}
+
+export interface RiskListData {
+  rows: RiskRow[];
+  counts: RiskLevelCounts;
+  risk_level_filter: RiskLevelFilter;
+  formula: string;
+  note: string;
+}
+
+export interface RiskRule extends RiskThresholds {
+  id: string;
+  name: string;
+  program: string | null;
+  program_name: string | null;
+  class_group: string | null;
+  class_group_name: string | null;
+  academic_term: string | null;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RiskRuleListData {
+  rules: RiskRule[];
+  defaults: RiskThresholds;
+  note: string;
+}
+
+export type InterventionStatus =
+  | "identified"
+  | "assigned"
+  | "contacting"
+  | "counseling_scheduled"
+  | "under_follow_up"
+  | "resolved"
+  | "escalated";
+
+export interface InterventionRow {
+  id: string;
+  student_id: string;
+  student_code: string;
+  student_name: string;
+  risk_level: RiskLevel;
+  risk_level_display: string;
+  risk_reasons: RiskReason[];
+  status: InterventionStatus;
+  status_display: string;
+  assigned_advisor_id: string | null;
+  assigned_advisor_name: string | null;
+  follow_up_date: string | null;
+  intervention_actions: { action?: string; result?: string; [key: string]: unknown }[];
+  follow_up_result: string;
+  counseling_notes?: string;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface InterventionListData {
+  rows: InterventionRow[];
+}
+
+export interface InterventionHistoryRow {
+  id: string;
+  status: InterventionStatus;
+  status_display: string;
+  note: string;
+  snapshot: Record<string, unknown>;
+  changed_by: string | null;
+  created_at: string;
+}
+
+export interface InterventionOverview {
+  total: number;
+  open: number;
+  resolved: number;
+  escalated: number;
+  status_counts: Record<string, number>;
+  recent: InterventionRow[];
+}
+
+export interface DashboardAssignment {
+  id: string;
+  role_type: "advisor" | "program_head" | "final_approver";
+  role_type_display: string;
+  program_id: string | null;
+  program_name: string | null;
+  class_group_id: string | null;
+  class_group_name: string | null;
+  academic_term_id: string | null;
+  term_label: string;
+}
+
+export interface DashboardViewer {
+  role: Role;
+  role_label: string;
+  is_advisor: boolean;
+  is_program_head: boolean;
+  is_final_approver: boolean;
+  institution_wide: boolean;
+  can_configure_rules: boolean;
+  assignments: DashboardAssignment[];
+}
+
+export interface RoleDashboardData {
+  viewer: DashboardViewer;
+  scope: {
+    students: number;
+    programs: string[];
+    class_groups: string[];
+  };
+  attendance: {
+    present: number;
+    late: number;
+    absent: number;
+    excused: number;
+    sessions: number;
+    records: number;
+    attendance_rate: number;
+  };
+  leaves: LeaveSummaryData["totals"];
+  risk: {
+    counts: RiskLevelCounts;
+    total_students: number;
+    attention_total: number;
+    indicator_totals: {
+      students_with_reasons: number;
+      frequent_absence_students: number;
+      consecutive_absence_students: number;
+      pending_leave_students: number;
+      declining_students: number;
+    };
+    attention: RiskRow[];
+    formula: string;
+    note: string;
+  };
+  interventions: InterventionOverview;
+  by_program: ReportSummaryRow[];
+  by_class_group: ReportSummaryRow[];
+  by_class_year: ReportSummaryRow[];
+  by_course: ReportSummaryRow[];
+  monthly_trend: ReportSummaryRow[];
+  term_trend: ReportSummaryRow[];
+  generated_at: string;
+  note: string;
+  institution?: {
+    students_total: number;
+    instructors_total: number;
+    programs_total: number;
+    courses_total: number;
+    offerings_total: number;
+    sessions_total: number;
+  };
+}

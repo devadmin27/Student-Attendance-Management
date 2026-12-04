@@ -69,11 +69,15 @@ const ADMIN_MENU: RoleMenu = {
           label: "รายการเช็คชื่อ",
           icon: "✅",
         },
-        {
-          href: "/admin/reports",
-          label: "รายงานการเข้าเรียน",
-          icon: "📈",
-        },
+      ],
+    },
+    {
+      id: "reports",
+      label: "รายงานและวิเคราะห์",
+      items: [
+        { href: "/admin/reports", label: "รายงานการเข้าเรียน", icon: "📈" },
+        { href: "/admin/risk", label: "นักศึกษาเสี่ยง", icon: "🚦" },
+        { href: "/admin/interventions", label: "เคสช่วยเหลือ", icon: "🤝" },
       ],
     },
     {
@@ -151,11 +155,15 @@ const INSTRUCTOR_MENU: RoleMenu = {
       label: "การเช็คชื่อ",
       items: [
         { href: "/instructor/attendance", label: "เปิดเช็คชื่อ", icon: "🟢" },
-        {
-          href: "/instructor/reports",
-          label: "รายงานการเข้าเรียน",
-          icon: "📈",
-        },
+      ],
+    },
+    {
+      id: "reports",
+      label: "รายงานและวิเคราะห์",
+      items: [
+        { href: "/instructor/reports", label: "รายงานการเข้าเรียน", icon: "📈" },
+        { href: "/instructor/risk", label: "นักศึกษาเสี่ยง", icon: "🚦" },
+        { href: "/instructor/interventions", label: "เคสช่วยเหลือ", icon: "🤝" },
       ],
     },
     {

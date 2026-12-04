@@ -251,6 +251,30 @@ def scoped_records(user, filters: dict):
     return _apply_record_filters(records, filters), sessions
 
 
+def records_for_student_scope(students, filters: dict):
+    """Return ``(records, sessions)`` for an explicit student queryset.
+
+    Reporting Phase 4 uses this for advisor / program-head dashboards, whose
+    student scope comes from ``LeaveRoleAssignment`` rather than only from the
+    offerings an instructor happens to teach.
+    """
+    student_ids = list(students.values_list("id", flat=True))
+    if not student_ids:
+        return AttendanceRecord.objects.none(), AttendanceSession.objects.none()
+
+    sessions = AttendanceSession.objects.filter(
+        status="closed",
+        course_offering__enrollments__student_id__in=student_ids,
+    )
+    sessions = _apply_session_filters(sessions, filters).distinct()
+    records = AttendanceRecord.objects.filter(
+        attendance_session__in=sessions,
+        student_id__in=student_ids,
+    )
+    records = _apply_record_filters(records, filters)
+    return records, sessions
+
+
 # ---------------------------------------------------------------------------
 # Aggregation helpers
 # ---------------------------------------------------------------------------
@@ -365,11 +389,12 @@ def _enrolled_by_offering(offering_ids) -> dict:
     return {row["course_offering_id"]: row["enrolled"] for row in rows}
 
 
-def dimension_summary(user, dimension: str, filters: dict) -> list[dict]:
+def dimension_summary(user, dimension: str, filters: dict, records=None) -> list[dict]:
     if dimension not in SUMMARY_DIMENSIONS:
         raise ValidationError({"dimension": "ค่าที่รองรับ: " + ", ".join(SUMMARY_DIMENSIONS)})
 
-    records, _ = scoped_records(user, filters)
+    if records is None:
+        records, _ = scoped_records(user, filters)
 
     if dimension == "course":
         rows = (
@@ -523,13 +548,14 @@ def dimension_summary(user, dimension: str, filters: dict) -> list[dict]:
 # ---------------------------------------------------------------------------
 # Trends
 # ---------------------------------------------------------------------------
-def trend_rows(user, granularity: str, filters: dict) -> list[dict]:
+def trend_rows(user, granularity: str, filters: dict, records=None) -> list[dict]:
     if granularity not in TREND_GRANULARITIES:
         raise ValidationError(
             {"granularity": "ค่าที่รองรับ: " + ", ".join(TREND_GRANULARITIES)}
         )
 
-    records, _ = scoped_records(user, filters)
+    if records is None:
+        records, _ = scoped_records(user, filters)
 
     if granularity == "month":
         rows = (
@@ -755,8 +781,13 @@ def leave_summary(user, filters: dict) -> dict:
 # ---------------------------------------------------------------------------
 # Dashboard helpers
 # ---------------------------------------------------------------------------
-def attendance_totals(user, filters: dict) -> dict:
-    records, sessions = scoped_records(user, filters)
+def attendance_totals(user, filters: dict, records=None, sessions=None) -> dict:
+    if records is None:
+        records, sessions = scoped_records(user, filters)
+    if sessions is None:
+        sessions = AttendanceSession.objects.filter(
+            id__in=records.values("attendance_session_id")
+        )
     aggregate = records.aggregate(**_counts())
     present = int(aggregate.get("present") or 0)
     late = int(aggregate.get("late") or 0)
@@ -781,8 +812,9 @@ def status_breakdown(user, filters: dict) -> dict:
     }
 
 
-def program_year_comparison(user, filters: dict) -> list[dict]:
-    records, _ = scoped_records(user, filters)
+def program_year_comparison(user, filters: dict, records=None) -> list[dict]:
+    if records is None:
+        records, _ = scoped_records(user, filters)
     rows = (
         records.values(
             "student__program__program_name",

@@ -11,6 +11,7 @@ import {
   Tooltip,
 } from "recharts";
 import AppShell from "@/components/AppShell";
+import RoleDashboard from "@/components/RoleDashboard";
 import { StatCard, StatusBadge } from "@/components/ui";
 import { useRequireRole } from "@/lib/auth-context";
 import { samsRequest, ApiError } from "@/lib/api";
@@ -35,6 +36,7 @@ export default function InstructorDashboardPage() {
   const user = useRequireRole(["instructor"]);
   const [data, setData] = useState<InstructorDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [mode, setMode] = useState<"overview" | "role">("overview");
 
   useEffect(() => {
     let cancelled = false;
@@ -64,7 +66,33 @@ export default function InstructorDashboardPage() {
   return (
     <AppShell title="Dashboard อาจารย์">
       {!user && null}
-      {loading || !data ? (
+      <div className="mb-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setMode("overview")}
+          className={`rounded-lg px-4 py-2 text-sm font-medium ${
+            mode === "overview"
+              ? "bg-blue-700 text-white"
+              : "border border-slate-300 text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          ภาพรวมการสอน
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode("role")}
+          className={`rounded-lg px-4 py-2 text-sm font-medium ${
+            mode === "role"
+              ? "bg-blue-700 text-white"
+              : "border border-slate-300 text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          แดชบอร์ดตามบทบาท
+        </button>
+      </div>
+      {mode === "role" ? (
+        <RoleDashboard variant="role" />
+      ) : loading || !data ? (
         <p className="animate-pulse text-slate-500">กำลังโหลดข้อมูลแดชบอร์ด…</p>
       ) : (
         <div className="space-y-5">

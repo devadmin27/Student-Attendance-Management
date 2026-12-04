@@ -17,6 +17,7 @@ import {
   YAxis,
 } from "recharts";
 import AppShell from "@/components/AppShell";
+import RoleDashboard from "@/components/RoleDashboard";
 import { StatCard, StatusBadge } from "@/components/ui";
 import { useRequireRole } from "@/lib/auth-context";
 import { samsRequest, ApiError } from "@/lib/api";
@@ -42,6 +43,7 @@ export default function AdminDashboardPage() {
   const user = useRequireRole(["admin"]);
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [mode, setMode] = useState<"overview" | "executive">("overview");
 
   useEffect(() => {
     let cancelled = false;
@@ -71,7 +73,33 @@ export default function AdminDashboardPage() {
   return (
     <AppShell title="Dashboard ผู้ดูแลระบบ">
       {!user && null}
-      {loading || !data ? (
+      <div className="mb-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setMode("overview")}
+          className={`rounded-lg px-4 py-2 text-sm font-medium ${
+            mode === "overview"
+              ? "bg-blue-700 text-white"
+              : "border border-slate-300 text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          ภาพรวมระบบ
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode("executive")}
+          className={`rounded-lg px-4 py-2 text-sm font-medium ${
+            mode === "executive"
+              ? "bg-blue-700 text-white"
+              : "border border-slate-300 text-slate-600 hover:bg-slate-50"
+          }`}
+        >
+          แดชบอร์ดผู้บริหาร
+        </button>
+      </div>
+      {mode === "executive" ? (
+        <RoleDashboard variant="executive" />
+      ) : loading || !data ? (
         <p className="animate-pulse text-slate-500">กำลังโหลดข้อมูลแดชบอร์ด…</p>
       ) : (
         <div className="space-y-5">

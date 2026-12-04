@@ -1126,3 +1126,339 @@ class ReportingPhase3Tests(BaseSamsTest):
             404,
         )
 
+
+
+class ReportingPhase4Tests(BaseSamsTest):
+    """Phase 4: role dashboards + risk/intervention aggregates."""
+
+    # -- helpers ---------------------------------------------------------
+    def _session(self, day=0, offering=None, instructor=None, status_value="closed"):
+        from datetime import timedelta
+
+        return AttendanceSession.objects.create(
+            course_offering=offering or self.offering,
+            instructor=instructor or self.instructor,
+            session_date=timezone.localdate() - timedelta(days=day),
+            check_in_start=timezone.now() - timedelta(minutes=60),
+            check_in_end=timezone.now() - timedelta(minutes=40),
+            status=status_value,
+        )
+
+    def _record(self, record_status, day=0, student=None, offering=None, session=None):
+        session = session or self._session(day=day, offering=offering)
+        return AttendanceRecord.objects.create(
+            attendance_session=session,
+            student=student or self.student,
+            status=record_status,
+        )
+
+    def _mix(self, present=0, late=0, absent=0, excused=0, student=None, offering=None):
+        day = 0
+        for record_status, count in (
+            ("present", present),
+            ("late", late),
+            ("absent", absent),
+            ("excused", excused),
+        ):
+            for _ in range(count):
+                day += 1
+                self._record(
+                    record_status, day=day, student=student, offering=offering
+                )
+
+    def _leave(self, student, start_day, end_day, status_value):
+        from datetime import timedelta
+
+        from apps.leaves.models import LeaveRequest
+
+        return LeaveRequest.objects.create(
+            student=student,
+            leave_type="sick",
+            start_date=timezone.localdate() - timedelta(days=start_day),
+            end_date=timezone.localdate() - timedelta(days=end_day),
+            reason="ทดสอบ",
+            status=status_value,
+        )
+
+    def _new_student(self, code, program=None, group=None, year=1):
+        from apps.accounts.models import User
+
+        user = User.objects.create_user(
+            code, f"{code}@x.ac.th", "Str0ngStud!Pass", role="student"
+        )
+        student = user.student_profile
+        student.student_code = code
+        student.first_name = "นักศึกษา"
+        student.last_name = code
+        student.program = program or self.program
+        student.class_group = group or self.group
+        student.academic_year_level = year
+        student.save()
+        return user, student
+
+    def _new_instructor(self, code):
+        from apps.accounts.models import User
+
+        return User.objects.create_user(
+            code, f"{code}@x.ac.th", "Str0ngTeach!Pass", role="instructor"
+        )
+
+    def _new_offering(self, code, instructor, group=None):
+        from apps.academics.models import AcademicTerm
+        from apps.courses.models import Course, CourseOffering, Enrollment
+
+        term = AcademicTerm.objects.filter(pk=self.term.pk).first() or self.term
+        course = Course.objects.create(course_code=code, course_name=f"วิชา {code}")
+        offering = CourseOffering.objects.create(
+            course=course,
+            academic_term=term,
+            instructor=instructor,
+            class_group=group or self.group,
+        )
+        return course, offering, Enrollment
+
+    def _assign_role(self, user, role_type, program=None, class_group=None):
+        from apps.leaves.models import LeaveRoleAssignment
+
+        return LeaveRoleAssignment.objects.create(
+            user=user,
+            role_type=role_type,
+            program=program,
+            class_group=class_group,
+            is_active=True,
+        )
+
+    def _dashboard(self, user, password, path="role", params=None):
+        self.auth_user(user, password)
+        return self.client.get(f"/api/v1/reports/dashboard/{path}/", params or {})
+
+    # -- executive dashboard --------------------------------------------
+    def test_executive_dashboard_aggregates_institution_data(self):
+        self._mix(present=3, absent=1)
+        self._leave(self.student, start_day=10, end_day=9, status_value="approved")
+        self._leave(
+            self.student,
+            start_day=8,
+            end_day=8,
+            status_value="pending_advisor_review",
+        )
+
+        response = self._dashboard(
+            self.admin_user, "Str0ngAdmin!Pass", path="executive"
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+
+        self.assertTrue(data["viewer"]["institution_wide"])
+        self.assertTrue(data["viewer"]["can_configure_rules"])
+        self.assertEqual(data["scope"]["students"], 1)
+        self.assertIn(
+            self.program.program_name, data["scope"]["programs"]
+        )
+
+        attendance = data["attendance"]
+        self.assertEqual(attendance["present"], 3)
+        self.assertEqual(attendance["absent"], 1)
+        self.assertEqual(attendance["records"], 4)
+        self.assertEqual(attendance["sessions"], 4)
+        self.assertEqual(attendance["attendance_rate"], 75.0)
+
+        leaves = data["leaves"]
+        self.assertEqual(leaves["total_days"], 2)
+        self.assertEqual(leaves["sick_days"], 2)
+        self.assertEqual(leaves["approved_requests"], 1)
+        self.assertEqual(leaves["pending_requests"], 1)
+
+        risk = data["risk"]
+        self.assertEqual(risk["counts"]["at_risk"], 1)
+        self.assertEqual(risk["attention_total"], 1)
+        self.assertEqual(risk["attention"][0]["student_code"], "640001")
+        self.assertEqual(risk["total_students"], 1)
+
+        self.assertEqual(data["interventions"]["total"], 0)
+        self.assertEqual(len(data["by_program"]), 1)
+        self.assertEqual(data["by_program"][0]["attendance_rate"], 75.0)
+        self.assertEqual(len(data["by_class_year"]), 1)
+        self.assertEqual(data["by_class_year"][0]["class_year"], 1)
+        self.assertTrue(data["monthly_trend"])
+
+        institution = data["institution"]
+        self.assertGreaterEqual(institution["students_total"], 1)
+        self.assertGreaterEqual(institution["programs_total"], 1)
+        self.assertGreaterEqual(institution["offerings_total"], 1)
+        self.assertEqual(institution["sessions_total"], 4)
+
+    def test_dashboard_ignores_open_and_cancelled_sessions(self):
+        self._record("present", day=0)
+        self._record("absent", day=1, session=self._session(day=1, status_value="open"))
+        self._record(
+            "absent", day=2, session=self._session(day=2, status_value="cancelled")
+        )
+
+        response = self._dashboard(self.admin_user, "Str0ngAdmin!Pass")
+        data = response.data["data"]
+        self.assertEqual(data["attendance"]["present"], 1)
+        self.assertEqual(data["attendance"]["absent"], 0)
+        self.assertEqual(data["attendance"]["sessions"], 1)
+
+    def test_dashboard_risk_indicators_and_intervention_summary(self):
+        from apps.reports.models import StudentIntervention
+
+        self._mix(present=6, absent=4)
+        StudentIntervention.objects.create(
+            student=self.student,
+            risk_level="high_risk",
+            status="identified",
+            created_by=self.instructor_user,
+        )
+
+        response = self._dashboard(
+            self.instructor_user, "Str0ngTeach!Pass"
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+
+        risk = data["risk"]
+        self.assertEqual(risk["counts"]["high_risk"], 1)
+        self.assertEqual(risk["indicator_totals"]["consecutive_absence_students"], 1)
+        self.assertEqual(risk["indicator_totals"]["frequent_absence_students"], 1)
+        self.assertEqual(risk["indicator_totals"]["students_with_reasons"], 1)
+
+        interventions = data["interventions"]
+        self.assertEqual(interventions["total"], 1)
+        self.assertEqual(interventions["open"], 1)
+        self.assertEqual(interventions["status_counts"]["identified"], 1)
+        self.assertEqual(interventions["recent"][0]["student_code"], "640001")
+
+    # -- scoping ---------------------------------------------------------
+    def test_instructor_dashboard_is_limited_to_own_offerings(self):
+        self._mix(present=2, absent=0)
+
+        outsider = self._new_instructor("teacher9")
+        _course, other_offering, enrollment_model = self._new_offering(
+            "OUT-101", outsider.instructor_profile
+        )
+        _user, other_student = self._new_student("649999")
+        enrollment_model.objects.create(
+            student=other_student, course_offering=other_offering
+        )
+        self._record(
+            "absent", day=5, student=other_student, offering=other_offering
+        )
+
+        response = self._dashboard(
+            self.instructor_user, "Str0ngTeach!Pass"
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertEqual(data["scope"]["students"], 1)
+        self.assertEqual(data["risk"]["total_students"], 1)
+        self.assertEqual(data["risk"]["attention_total"], 0)
+        codes = {row["course_code"] for row in data["by_course"]}
+        self.assertEqual(codes, {"IN20-111"})
+
+    def test_advisor_dashboard_is_limited_to_assigned_class_group(self):
+        from apps.academics.models import ClassGroup, Program
+
+        self._mix(present=2, absent=0)
+
+        other_program = Program.objects.create(
+            program_code="DIG", program_name="ดิจิทัล"
+        )
+        other_group = ClassGroup.objects.create(
+            group_code="DIG-1",
+            group_name="กลุ่มดิจิทัล 1",
+            program=other_program,
+            academic_year_level=1,
+        )
+        _user, other_student = self._new_student(
+            "649998", program=other_program, group=other_group
+        )
+        _course, other_offering, enrollment_model = self._new_offering(
+            "DIG-101", self.instructor, group=other_group
+        )
+        enrollment_model.objects.create(
+            student=other_student, course_offering=other_offering
+        )
+        self._record(
+            "absent", day=5, student=other_student, offering=other_offering
+        )
+
+        advisor = self._new_instructor("advisor1")
+        self._assign_role(
+            advisor,
+            "advisor",
+            program=self.program,
+            class_group=self.group,
+        )
+
+        response = self._dashboard(advisor, "Str0ngTeach!Pass")
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertTrue(data["viewer"]["is_advisor"])
+        self.assertFalse(data["viewer"]["institution_wide"])
+        self.assertEqual(data["viewer"]["assignments"][0]["role_type"], "advisor")
+        self.assertEqual(data["scope"]["students"], 1)
+        self.assertEqual(data["risk"]["total_students"], 1)
+        self.assertEqual(
+            [row["student_code"] for row in data["risk"]["attention"]],
+            [],
+        )
+
+    def test_program_head_dashboard_covers_program_students(self):
+        from apps.academics.models import ClassGroup
+
+        self._mix(present=2, absent=0)
+
+        second_group = ClassGroup.objects.create(
+            group_code="CSE-2",
+            group_name="กลุ่ม 2",
+            program=self.program,
+            academic_year_level=1,
+        )
+        _user, second_student = self._new_student("649997", group=second_group)
+        _course, second_offering, enrollment_model = self._new_offering(
+            "CSE-202", self.instructor, group=second_group
+        )
+        enrollment_model.objects.create(
+            student=second_student, course_offering=second_offering
+        )
+        self._record(
+            "present", day=6, student=second_student, offering=second_offering
+        )
+
+        head = self._new_instructor("head1")
+        self._assign_role(head, "program_head", program=self.program)
+
+        response = self._dashboard(head, "Str0ngTeach!Pass")
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertTrue(data["viewer"]["is_program_head"])
+        self.assertFalse(data["viewer"]["is_advisor"])
+        self.assertFalse(data["viewer"]["institution_wide"])
+        self.assertEqual(data["scope"]["students"], 2)
+        self.assertEqual(data["risk"]["total_students"], 2)
+        self.assertEqual(data["attendance"]["present"], 3)
+
+    # -- permissions -----------------------------------------------------
+    def test_dashboard_permissions(self):
+        self.auth_user(self.student_user, "Str0ngStud!Pass")
+        self.assertEqual(
+            self.client.get("/api/v1/reports/dashboard/role/").status_code, 403
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/reports/dashboard/executive/").status_code, 403
+        )
+
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        self.assertEqual(
+            self.client.get("/api/v1/reports/dashboard/role/").status_code, 200
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/reports/dashboard/executive/").status_code, 403
+        )
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        self.assertEqual(
+            self.client.get("/api/v1/reports/dashboard/executive/").status_code, 200
+        )

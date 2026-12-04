@@ -17,6 +17,7 @@ from common.pagination import StandardPagination
 from common.permissions import IsAdmin, IsAdminOrInstructor
 from common.responses import paginated_success_response, success_response
 
+from . import dashboards
 from . import services
 from . import risk as risk_service
 from .models import AttendanceRiskRule
@@ -603,3 +604,43 @@ class InterventionHistoryView(APIView):
             {"rows": risk_service.intervention_history(request.user, intervention)},
             "โหลดประวัติเคสช่วยเหลือสำเร็จ",
         )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 — role dashboards
+# ---------------------------------------------------------------------------
+class RoleDashboardView(APIView):
+    """Role-scoped dashboard shared by advisor, program head and instructor.
+
+    Advisors and program heads are instructor accounts granted scope through
+    active ``LeaveRoleAssignment`` rows; the payload reports those capabilities
+    so the UI can show the right sections without inventing new roles.
+    """
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="แดชบอร์ดตามบทบาท (อาจารย์/ที่ปรึกษา/หัวหน้าหน่วยหลักสูตร)",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        payload = dashboards.build_role_dashboard(request.user, filters)
+        return success_response(payload, "โหลดแดชบอร์ดตามบทบาทสำเร็จ")
+
+
+class ExecutiveDashboardView(APIView):
+    """Institution-level dashboard (spec §2 Executive Dashboard)."""
+
+    permission_classes = [IsAdmin]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="แดชบอร์ดภาพรวมระดับสถาบัน",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        payload = dashboards.build_executive_dashboard(request.user, filters)
+        return success_response(payload, "โหลดแดชบอร์ดภาพรวมสำเร็จ")
