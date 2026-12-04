@@ -689,3 +689,440 @@ class ReportingPhase2Tests(BaseSamsTest):
         )
         self.assertEqual(response.status_code, 403)
 
+
+class ReportingPhase3Tests(BaseSamsTest):
+    """Phase 3: at-risk engine, risk rules and student support cases."""
+
+    # -- helpers ---------------------------------------------------------
+    def _session(self, day=0, offering=None, instructor=None):
+        from datetime import timedelta
+
+        return AttendanceSession.objects.create(
+            course_offering=offering or self.offering,
+            instructor=instructor or self.instructor,
+            session_date=timezone.localdate() - timedelta(days=day),
+            check_in_start=timezone.now() - timedelta(minutes=60),
+            check_in_end=timezone.now() - timedelta(minutes=40),
+            status="closed",
+        )
+
+    def _record(self, record_status, day=0, student=None, offering=None, session=None):
+        session = session or self._session(day=day, offering=offering)
+        return AttendanceRecord.objects.create(
+            attendance_session=session,
+            student=student or self.student,
+            status=record_status,
+        )
+
+    def _mix(self, present=0, late=0, absent=0, excused=0, student=None, offering=None):
+        day = 0
+        records = []
+        for record_status, count in (
+            ("present", present),
+            ("late", late),
+            ("absent", absent),
+            ("excused", excused),
+        ):
+            for _ in range(count):
+                day += 1
+                records.append(
+                    self._record(
+                        record_status, day=day, student=student, offering=offering
+                    )
+                )
+        return records
+
+    def _leave(self, student, start_day, end_day, status_value):
+        from datetime import timedelta
+
+        from apps.leaves.models import LeaveRequest
+
+        return LeaveRequest.objects.create(
+            student=student,
+            leave_type="sick",
+            start_date=timezone.localdate() - timedelta(days=start_day),
+            end_date=timezone.localdate() - timedelta(days=end_day),
+            reason="ทดสอบ",
+            status=status_value,
+        )
+
+    def _new_student(self, code="640099", program=None, group=None):
+        from apps.accounts.models import User
+
+        user = User.objects.create_user(
+            code, f"{code}@x.ac.th", "Str0ngStud!Pass", role="student"
+        )
+        student = user.student_profile
+        student.student_code = code
+        student.first_name = "นักศึกษา"
+        student.last_name = code
+        student.program = program or self.program
+        student.class_group = group or self.group
+        student.save()
+        return user, student
+
+    # -- risk detection --------------------------------------------------
+    def test_risk_classification_uses_closed_records(self):
+        self._mix(present=6, absent=4)
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.data["data"]
+        self.assertEqual(len(data["rows"]), 1)
+        row = data["rows"][0]
+        self.assertEqual(row["student_code"], "640001")
+        self.assertEqual(row["attendance_rate"], 60.0)
+        self.assertEqual(row["risk_level"], "high_risk")
+        self.assertEqual(row["counts"]["sessions"], 10)
+        self.assertEqual(row["counts"]["absent"], 4)
+        self.assertEqual(row["indicators"]["consecutive_absences"], 4)
+        self.assertTrue(row["reasons"])
+        self.assertEqual(data["counts"]["high_risk"], 1)
+
+        default_list = self.client.get("/api/v1/reports/risk/students/")
+        self.assertEqual(
+            [item["student_code"] for item in default_list.data["data"]["rows"]],
+            ["640001"],
+        )
+
+    def test_risk_default_list_only_returns_at_risk_and_above(self):
+        self._mix(present=10, absent=0)  # 100% normal
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get("/api/v1/reports/risk/students/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["data"]["rows"], [])
+        self.assertEqual(response.data["data"]["counts"]["normal"], 1)
+
+    def test_approved_leave_is_exempt_from_absence(self):
+        self._mix(present=6, absent=4)
+        self._leave(self.student, start_day=10, end_day=7, status_value="approved")
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        row = response.data["data"]["rows"][0]
+        self.assertEqual(row["attendance_rate"], 100.0)
+        self.assertEqual(row["risk_level"], "normal")
+        self.assertEqual(row["counts"]["absent"], 0)
+        self.assertEqual(row["counts"]["approved_leave"], 4)
+
+    def test_pending_leave_counts_as_absence_but_is_flagged(self):
+        self._mix(present=8, absent=2)
+        self._leave(
+            self.student,
+            start_day=10,
+            end_day=9,
+            status_value="pending_advisor_review",
+        )
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        row = response.data["data"]["rows"][0]
+        self.assertEqual(row["attendance_rate"], 80.0)
+        self.assertEqual(row["risk_level"], "monitoring")
+        self.assertEqual(row["counts"]["absent"], 2)
+        self.assertEqual(row["counts"]["pending_leave"], 2)
+        self.assertIn(
+            "pending_leave", {reason["code"] for reason in row["reasons"]}
+        )
+
+    def test_rejected_leave_is_a_normal_absence(self):
+        self._mix(present=8, absent=2)
+        self._leave(self.student, start_day=10, end_day=9, status_value="rejected")
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        row = response.data["data"]["rows"][0]
+        self.assertEqual(row["counts"]["absent"], 2)
+        self.assertEqual(row["counts"]["pending_leave"], 0)
+
+    def test_late_streak_and_repeated_late_reasons(self):
+        self._mix(present=4, late=4, absent=2)
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        row = response.data["data"]["rows"][0]
+        self.assertEqual(row["attendance_rate"], 80.0)
+        codes = {reason["code"] for reason in row["reasons"]}
+        self.assertIn("repeated_late", codes)
+
+    # -- configurable rules ---------------------------------------------
+    def test_risk_rules_are_admin_only_with_valid_thresholds(self):
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        denied = self.client.post(
+            "/api/v1/reports/risk/rules/",
+            {"name": "x", "normal_threshold": 90, "monitoring_threshold": 80,
+             "at_risk_threshold": 70},
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        invalid = self.client.post(
+            "/api/v1/reports/risk/rules/",
+            {"name": "ไม่ถูกต้อง", "normal_threshold": 70,
+             "monitoring_threshold": 80, "at_risk_threshold": 90},
+        )
+        self.assertEqual(invalid.status_code, 400)
+
+        created = self.client.post(
+            "/api/v1/reports/risk/rules/",
+            {"name": "กฎคณะ", "normal_threshold": 90,
+             "monitoring_threshold": 80, "at_risk_threshold": 70},
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data["data"]["name"], "กฎคณะ")
+
+    def test_program_rule_overrides_default_thresholds(self):
+        from apps.reports.models import AttendanceRiskRule
+
+        AttendanceRiskRule.objects.create(
+            name="กฎหลักสูตร",
+            program=self.program,
+            normal_threshold=95,
+            monitoring_threshold=85,
+            at_risk_threshold=75,
+        )
+        self._mix(present=8, absent=2)  # 80%: monitoring normally, at_risk here
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        row = response.data["data"]["rows"][0]
+        self.assertEqual(row["risk_level"], "at_risk")
+        self.assertEqual(row["rule"]["name"], "กฎหลักสูตร")
+        self.assertEqual(row["rule"]["normal_threshold"], 95.0)
+
+    # -- scope + authorization ------------------------------------------
+    def test_risk_list_only_contains_instructor_students(self):
+        self._mix(present=6, absent=4)  # own student
+
+        # Another instructor/offering/student outside this instructor's scope.
+        from apps.accounts.models import User
+        from apps.courses.models import Course, CourseOffering
+
+        other_user = User.objects.create_user(
+            "teacher8", "t8@x.ac.th", "Str0ngTeach!Pass", role="instructor"
+        )
+        other = other_user.instructor_profile
+        other_course = Course.objects.create(
+            course_code="IN20-999", course_name="รายวิชาอื่น"
+        )
+        other_offering = CourseOffering.objects.create(
+            course=other_course, academic_term=self.term, instructor=other
+        )
+        _, other_student = self._new_student(code="640099")
+        from apps.courses.models import Enrollment
+
+        Enrollment.objects.create(student=other_student, course_offering=other_offering)
+        self._mix(
+            present=6, absent=4, student=other_student,
+            offering=other_offering,
+        )
+        # Reassign the second student's sessions to the other instructor.
+        AttendanceSession.objects.filter(
+            course_offering=other_offering
+        ).update(instructor=other)
+
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        self.assertEqual(response.status_code, 200)
+        codes = [row["student_code"] for row in response.data["data"]["rows"]]
+        self.assertEqual(codes, ["640001"])
+
+    def test_advisor_assignment_grants_program_scope(self):
+        from apps.academics.models import ClassGroup, Program
+        from apps.accounts.models import User
+        from apps.courses.models import Course, CourseOffering, Enrollment
+        from apps.leaves.models import LeaveRoleAssignment
+
+        program = Program.objects.create(
+            program_code="EE", program_name="วิศวกรรมไฟฟ้า"
+        )
+        group = ClassGroup.objects.create(
+            group_code="EE-1", group_name="ห้อง EE1", program=program,
+            academic_year_level=1,
+        )
+        other_user = User.objects.create_user(
+            "teacher7", "t7@x.ac.th", "Str0ngTeach!Pass", role="instructor"
+        )
+        offering = CourseOffering.objects.create(
+            course=Course.objects.create(course_code="EE-111", course_name="ไฟฟ้า"),
+            academic_term=self.term,
+            instructor=other_user.instructor_profile,
+            class_group=group,
+        )
+        _, student = self._new_student(code="640077", program=program, group=group)
+        Enrollment.objects.create(student=student, course_offering=offering)
+        self._mix(present=6, absent=4, student=student, offering=offering)
+        AttendanceSession.objects.filter(course_offering=offering).update(
+            instructor=other_user.instructor_profile
+        )
+
+        LeaveRoleAssignment.objects.create(
+            user=self.instructor_user, role_type="advisor", program=program
+        )
+
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        response = self.client.get(
+            "/api/v1/reports/risk/students/", {"risk_level": "all"}
+        )
+        self.assertEqual(response.status_code, 200)
+        codes = {row["student_code"] for row in response.data["data"]["rows"]}
+        self.assertIn("640077", codes)
+
+        detail = self.client.get(f"/api/v1/reports/risk/students/{student.pk}/")
+        self.assertEqual(detail.status_code, 200)
+
+    def test_student_can_read_own_risk_but_not_others(self):
+        self._mix(present=6, absent=4)
+        own_user, other_student = self._new_student(code="640099")
+
+        self.auth_user(self.student_user, "Str0ngStud!Pass")
+        own = self.client.get(
+            f"/api/v1/reports/risk/students/{self.student.pk}/"
+        )
+        self.assertEqual(own.status_code, 200)
+        self.assertTrue(own.data["data"]["restricted"])
+        self.assertEqual(own.data["data"]["interventions"], [])
+
+        denied = self.client.get(
+            f"/api/v1/reports/risk/students/{other_student.pk}/"
+        )
+        self.assertEqual(denied.status_code, 403)
+
+    def test_instructor_cannot_read_other_instructors_student_risk(self):
+        _, other_student = self._new_student(code="640099")
+
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        response = self.client.get(
+            f"/api/v1/reports/risk/students/{other_student.pk}/"
+        )
+        self.assertEqual(response.status_code, 403)
+
+    # -- snapshots + corrections ---------------------------------------
+    def test_recalculate_is_idempotent_and_correction_adds_history(self):
+        records = self._mix(present=6, absent=4)
+
+        self.auth_user(self.admin_user, "Str0ngAdmin!Pass")
+        first = self.client.post("/api/v1/reports/risk/recalculate/", {}, format="json")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data["data"]["evaluated"], 1)
+        self.assertEqual(first.data["data"]["stored"], 1)
+        self.assertEqual(first.data["data"]["levels"]["high_risk"], 1)
+
+        second = self.client.post("/api/v1/reports/risk/recalculate/", {}, format="json")
+        self.assertEqual(second.data["data"]["stored"], 0)
+
+        # Correct one absence to present: 70% => at_risk, snapshot must change.
+        record = records[-1]
+        record.status = "present"
+        record.save()
+
+        history = self.client.get(
+            f"/api/v1/reports/risk/students/{self.student.pk}/history/"
+        )
+        self.assertEqual(history.status_code, 200)
+        levels = [row["risk_level"] for row in history.data["data"]["rows"]]
+        self.assertEqual(levels[0], "at_risk")
+        self.assertIn("high_risk", levels)
+        self.assertTrue(
+            any(
+                row["source"] == "correction"
+                for row in history.data["data"]["rows"]
+            )
+        )
+
+    # -- intervention workflow -----------------------------------------
+    def test_intervention_workflow_and_history(self):
+        self._mix(present=6, absent=4)
+
+        self.auth_user(self.instructor_user, "Str0ngTeach!Pass")
+        created = self.client.post(
+            "/api/v1/reports/interventions/",
+            {
+                "student_id": str(self.student.pk),
+                "assigned_advisor_id": str(self.instructor_user.pk),
+                "follow_up_date": "2026-12-20",
+                "counseling_notes": "นัดพบครั้งแรก",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201)
+        case = created.data["data"]
+        self.assertEqual(case["status"], "assigned")
+        self.assertEqual(case["risk_level"], "high_risk")
+        self.assertEqual(case["assigned_advisor_name"], "สมสอน ทดสอบ")
+
+        updated = self.client.patch(
+            f"/api/v1/reports/interventions/{case['id']}/",
+            {"status": "under_follow_up", "follow_up_result": "นักศึกษาเข้าพบแล้ว"},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.data["data"]["status"], "under_follow_up")
+
+        history = self.client.get(
+            f"/api/v1/reports/interventions/{case['id']}/history/"
+        )
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual(len(history.data["data"]["rows"]), 2)
+        self.assertEqual(
+            history.data["data"]["rows"][0]["status"], "under_follow_up"
+        )
+
+        listed = self.client.get("/api/v1/reports/interventions/")
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual(len(listed.data["data"]["rows"]), 1)
+
+        self.assertEqual(
+            AuditLog.objects.filter(action="intervention_create").count(), 1
+        )
+        self.assertEqual(
+            AuditLog.objects.filter(action="intervention_update").count(), 1
+        )
+
+    def test_interventions_are_hidden_from_students_and_outsiders(self):
+        from apps.accounts.models import User
+        from apps.reports.models import StudentIntervention
+
+        intervention = StudentIntervention.objects.create(
+            student=self.student,
+            risk_level="at_risk",
+            status="identified",
+            created_by=self.instructor_user,
+        )
+
+        self.auth_user(self.student_user, "Str0ngStud!Pass")
+        self.assertEqual(
+            self.client.get("/api/v1/reports/interventions/").status_code, 403
+        )
+
+        outsider = User.objects.create_user(
+            "teacher6", "t6@x.ac.th", "Str0ngTeach!Pass", role="instructor"
+        )
+        self.auth_user(outsider, "Str0ngTeach!Pass")
+        self.assertEqual(
+            self.client.get("/api/v1/reports/interventions/").status_code, 200
+        )
+        self.assertEqual(len(self.client.get("/api/v1/reports/interventions/").data["data"]["rows"]), 0)
+        self.assertEqual(
+            self.client.get(
+                f"/api/v1/reports/interventions/{intervention.pk}/"
+            ).status_code,
+            404,
+        )
+

@@ -6,7 +6,8 @@ leave rows at request time (no mock data, no denormalised summaries).
 """
 from django.http import HttpResponse
 from drf_spectacular.utils import extend_schema
-from rest_framework import serializers
+from rest_framework import serializers, status
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 
@@ -17,6 +18,13 @@ from common.permissions import IsAdmin, IsAdminOrInstructor
 from common.responses import paginated_success_response, success_response
 
 from . import services
+from . import risk as risk_service
+from .models import AttendanceRiskRule
+from .serializers import (
+    InterventionCreateSerializer,
+    InterventionUpdateSerializer,
+    RiskRuleSerializer,
+)
 
 
 class AttendanceReportDataSerializer(serializers.Serializer):
@@ -275,3 +283,323 @@ class AttendanceReportExportView(APIView):
             'attachment; filename="attendance_report.csv"'
         )
         return response
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 — at-risk detection & student support
+# ---------------------------------------------------------------------------
+class RiskRuleListView(APIView):
+    """List/create configurable risk rules (admin only)."""
+
+    permission_classes = [IsAdmin]
+
+    @extend_schema(
+        responses=AttendanceReportDataSerializer,
+        summary="รายการกฎประเมินความเสี่ยง",
+    )
+    def get(self, request):
+        rules = AttendanceRiskRule.objects.select_related(
+            "program", "class_group", "academic_term"
+        ).order_by("name")
+        return success_response(
+            {
+                "rules": RiskRuleSerializer(rules, many=True).data,
+                "defaults": risk_service.DEFAULT_RULE,
+                "note": risk_service.RISK_NOTE,
+            },
+            "โหลดกฎความเสี่ยงสำเร็จ",
+        )
+
+    @extend_schema(
+        request=RiskRuleSerializer,
+        responses=AttendanceReportDataSerializer,
+        summary="สร้างกฎประเมินความเสี่ยง",
+    )
+    def post(self, request):
+        serializer = RiskRuleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        rule = serializer.save(created_by=request.user)
+        log_audit(
+            request.user,
+            "risk_rule_create",
+            "attendance_risk_rule",
+            rule.pk,
+            metadata={"name": rule.name},
+            request=request,
+        )
+        return success_response(
+            RiskRuleSerializer(rule).data,
+            "สร้างกฎความเสี่ยงสำเร็จ",
+            http_status=status.HTTP_201_CREATED,
+        )
+
+
+class RiskRuleDetailView(APIView):
+    """Read/update/delete a single risk rule (admin only)."""
+
+    permission_classes = [IsAdmin]
+
+    def _get_rule(self, rule_id):
+        rule = AttendanceRiskRule.objects.select_related(
+            "program", "class_group", "academic_term"
+        ).filter(pk=rule_id).first()
+        if rule is None:
+            raise NotFound("ไม่พบกฎความเสี่ยง")
+        return rule
+
+    @extend_schema(
+        request=RiskRuleSerializer,
+        responses=AttendanceReportDataSerializer,
+        summary="แก้ไขกฎประเมินความเสี่ยง",
+    )
+    def patch(self, request, rule_id):
+        rule = self._get_rule(rule_id)
+        serializer = RiskRuleSerializer(rule, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        rule = serializer.save()
+        log_audit(
+            request.user,
+            "risk_rule_update",
+            "attendance_risk_rule",
+            rule.pk,
+            metadata={"name": rule.name},
+            request=request,
+        )
+        return success_response(
+            RiskRuleSerializer(rule).data, "แก้ไขกฎความเสี่ยงสำเร็จ"
+        )
+
+    @extend_schema(
+        responses=AttendanceReportDataSerializer,
+        summary="ลบกฎประเมินความเสี่ยง",
+    )
+    def delete(self, request, rule_id):
+        rule = self._get_rule(rule_id)
+        name = rule.name
+        rule.delete()
+        log_audit(
+            request.user,
+            "risk_rule_delete",
+            "attendance_risk_rule",
+            rule_id,
+            metadata={"name": name},
+            request=request,
+        )
+        return success_response(None, "ลบกฎความเสี่ยงสำเร็จ")
+
+
+class AtRiskListView(APIView):
+    """At-risk students (spec §7) with reasons and metrics."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="รายชื่อนักศึกษาเสี่ยง/เฝ้าระวัง พร้อมเหตุผล",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        level = risk_service.parse_risk_level(request.query_params.get("risk_level"))
+        rows, counts = risk_service.risk_rows(request.user, filters, level)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(rows, request)
+        payload = {
+            "rows": page if page is not None else rows,
+            "counts": counts,
+            "risk_level_filter": level,
+            "formula": risk_service.RISK_FORMULA,
+            "note": risk_service.RISK_NOTE,
+        }
+        if page is not None:
+            return paginated_success_response(
+                payload, paginator, "โหลดรายชื่อนักศึกษาเสี่ยงสำเร็จ"
+            )
+        return success_response(payload, "โหลดรายชื่อนักศึกษาเสี่ยงสำเร็จ")
+
+
+class StudentRiskDetailView(APIView):
+    """Risk detail with reasons, per-course/monthly breakdown and case history."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="รายละเอียดความเสี่ยงรายนักศึกษา",
+    )
+    def get(self, request, student_id):
+        filters = services.parse_filters(request.query_params)
+        return success_response(
+            risk_service.student_risk_detail(request.user, student_id, filters),
+            "โหลดรายละเอียดความเสี่ยงสำเร็จ",
+        )
+
+
+class RiskAssessmentHistoryView(APIView):
+    """Historic risk assessment snapshots (spec §7 rule 8)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        responses=AttendanceReportDataSerializer,
+        summary="ประวัติการประเมินความเสี่ยง",
+    )
+    def get(self, request, student_id):
+        rows = risk_service.risk_assessment_history(request.user, student_id)
+        return success_response(
+            {"rows": rows}, "โหลดประวัติการประเมินความเสี่ยงสำเร็จ"
+        )
+
+
+class RiskRecalculateView(APIView):
+    """Recompute risk for the caller's scope and keep changed snapshots."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="คำนวณความเสี่ยงใหม่ตามตัวกรอง",
+    )
+    def post(self, request):
+        filters = services.parse_filters(request.data)
+        result = risk_service.recalculate(request.user, filters)
+        log_audit(
+            request.user,
+            "risk_recalculate",
+            "attendance_risk_assessment",
+            metadata={
+                "filters": {key: str(value) for key, value in filters.items()},
+                **result,
+            },
+            request=request,
+        )
+        return success_response(result, "คำนวณความเสี่ยงใหม่สำเร็จ")
+
+
+def _get_intervention(user, intervention_id):
+    return risk_service.get_intervention(user, intervention_id)
+
+
+class InterventionListView(APIView):
+    """Student support cases: list + open a new case."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        parameters=[ReportQuerySerializer],
+        responses=AttendanceReportDataSerializer,
+        summary="รายการเคสช่วยเหลือนักศึกษา",
+    )
+    def get(self, request):
+        filters = services.parse_filters(request.query_params)
+        queryset = risk_service.list_interventions(
+            request.user,
+            filters,
+            status_filter=(request.query_params.get("status") or "").strip() or None,
+            risk_level=(request.query_params.get("risk_level") or "").strip() or None,
+        )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        items = page if page is not None else list(queryset)
+        payload = {
+            "rows": [risk_service.serialize_intervention(item) for item in items],
+        }
+        if page is not None:
+            return paginated_success_response(
+                payload, paginator, "โหลดเคสช่วยเหลือสำเร็จ"
+            )
+        return success_response(payload, "โหลดเคสช่วยเหลือสำเร็จ")
+
+    @extend_schema(
+        request=InterventionCreateSerializer,
+        responses=AttendanceReportDataSerializer,
+        summary="เปิดเคสช่วยเหลือนักศึกษา",
+    )
+    def post(self, request):
+        serializer = InterventionCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        intervention = risk_service.create_intervention(
+            request.user, serializer.validated_data
+        )
+        log_audit(
+            request.user,
+            "intervention_create",
+            "student_intervention",
+            intervention.pk,
+            metadata={
+                "student_id": str(intervention.student_id),
+                "risk_level": intervention.risk_level,
+                "status": intervention.status,
+            },
+            request=request,
+        )
+        return success_response(
+            risk_service.serialize_intervention(intervention),
+            "เปิดเคสช่วยเหลือสำเร็จ",
+            http_status=status.HTTP_201_CREATED,
+        )
+
+
+class InterventionDetailView(APIView):
+    """Read/update a student support case; every update appends history."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        request=InterventionUpdateSerializer,
+        responses=AttendanceReportDataSerializer,
+        summary="รายละเอียด/อัปเดตเคสช่วยเหลือ",
+    )
+    def get(self, request, intervention_id):
+        intervention = _get_intervention(request.user, intervention_id)
+        return success_response(
+            risk_service.serialize_intervention(intervention),
+            "โหลดเคสช่วยเหลือสำเร็จ",
+        )
+
+    @extend_schema(
+        request=InterventionUpdateSerializer,
+        responses=AttendanceReportDataSerializer,
+        summary="อัปเดตเคสช่วยเหลือ",
+    )
+    def patch(self, request, intervention_id):
+        intervention = _get_intervention(request.user, intervention_id)
+        serializer = InterventionUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        intervention = risk_service.update_intervention(
+            request.user, intervention, serializer.validated_data
+        )
+        log_audit(
+            request.user,
+            "intervention_update",
+            "student_intervention",
+            intervention.pk,
+            metadata={
+                "student_id": str(intervention.student_id),
+                "status": intervention.status,
+            },
+            request=request,
+        )
+        return success_response(
+            risk_service.serialize_intervention(intervention),
+            "อัปเดตเคสช่วยเหลือสำเร็จ",
+        )
+
+
+class InterventionHistoryView(APIView):
+    """Append-only history trail for a student support case."""
+
+    permission_classes = [IsAdminOrInstructor]
+
+    @extend_schema(
+        responses=AttendanceReportDataSerializer,
+        summary="ประวัติการดำเนินการของเคสช่วยเหลือ",
+    )
+    def get(self, request, intervention_id):
+        intervention = _get_intervention(request.user, intervention_id)
+        return success_response(
+            {"rows": risk_service.intervention_history(request.user, intervention)},
+            "โหลดประวัติเคสช่วยเหลือสำเร็จ",
+        )
