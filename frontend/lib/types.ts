@@ -34,6 +34,8 @@ export interface StudentProfile {
   updated_at?: string;
 }
 
+export type StudentListItem = StudentProfile;
+
 export interface InstructorProfile {
   id: string;
   user: string;

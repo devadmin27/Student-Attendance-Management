@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DataTable, { PaginationControls } from "@/components/DataTable";
 import { EmptyState, StatCard, StatusBadge } from "@/components/ui";
-import { samsRequest, ApiError } from "@/lib/api";
+import { api, samsRequest, ApiError } from "@/lib/api";
 import { loadOptions, loadUserOptions, type Option } from "@/lib/options";
 import { alertError, toastSuccess } from "@/lib/swal";
 import type {
@@ -19,6 +19,7 @@ import type {
   InterventionStatus,
   RiskLevel,
   RiskLevelFilter,
+  StudentProfile,
 } from "@/lib/types";
 
 const inputClass =
@@ -131,33 +132,95 @@ function InterventionFormFields({
   const [saving, setSaving] = useState(false);
   const [students, setStudents] = useState<StudentOption[]>([]);
   const [advisors, setAdvisors] = useState<Option[]>([]);
-  const [loadingOptions, setLoadingOptions] = useState(needsStudentPicker);
+  const [loadingStudentOptions, setLoadingStudentOptions] = useState(needsStudentPicker);
+  const [studentQuery, setStudentQuery] = useState("");
+  const [studentPickerLabel, setStudentPickerLabel] = useState(
+    () =>
+      [student?.student_code, student?.student_name].filter(Boolean).join(" · ") ||
+      [intervention?.student_code, intervention?.student_name].filter(Boolean).join(" · ") ||
+      "",
+  );
+  const [advisorInput, setAdvisorInput] = useState("");
+
+  const resolvedAdvisorLabel = useMemo(() => {
+    if (!advisorId) return "";
+    return advisors.find((item) => item.value === advisorId)?.label ?? "";
+  }, [advisorId, advisors]);
+
+  const advisorDisplay = advisorInput || resolvedAdvisorLabel;
 
   useEffect(() => {
     if (!needsStudentPicker) return;
     let cancelled = false;
-    void (async () => {
+    const loadInitial = async () => {
       try {
-        const rows = await loadOptions("students");
+        const { data } = await api.get<{
+          data: { results: StudentProfile[] } | StudentProfile[];
+        }>("/students/", { params: { page_size: 50, ordering: "student_code" } });
+        const results = Array.isArray(data.data) ? data.data : (data.data?.results ?? []);
         if (!cancelled) {
           setStudents(
-            rows.map((row) => ({
-              id: row.value,
-              label: row.label,
-              student_code: row.label.split(" ")[0],
+            results.map((row) => ({
+              id: row.id,
+              label: `${row.student_code} · ${row.first_name} ${row.last_name}`.trim(),
+              student_code: row.student_code,
+              student_name: `${row.first_name} ${row.last_name}`.trim(),
             })),
           );
         }
       } catch {
-        // The picker stays empty; the form explains that a student is required.
+        if (!cancelled) setStudents([]);
       } finally {
-        if (!cancelled) setLoadingOptions(false);
+        if (!cancelled) setLoadingStudentOptions(false);
       }
-    })();
+    };
+    const id = window.setTimeout(() => {
+      setLoadingStudentOptions(true);
+      void loadInitial();
+    }, 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(id);
     };
   }, [needsStudentPicker]);
+
+  useEffect(() => {
+    if (!needsStudentPicker) return;
+    const query = studentQuery.trim();
+    if (query.length < 2) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const { data } = await api.get<{
+            data: { results: StudentProfile[] } | StudentProfile[];
+          }>("/students/", { params: { search: query, page_size: 30 } });
+          const results = Array.isArray(data.data) ? data.data : (data.data?.results ?? []);
+          if (!cancelled) {
+            setStudents((prev) => {
+              const byId = new Map<string, StudentOption>();
+              for (const row of prev) byId.set(row.id, row);
+              for (const row of results) {
+                byId.set(row.id, {
+                  id: row.id,
+                  label: `${row.student_code} · ${row.first_name} ${row.last_name}`.trim(),
+                  student_code: row.student_code,
+                  student_name: `${row.first_name} ${row.last_name}`.trim(),
+                });
+              }
+              return [...byId.values()].slice(0, 30);
+            });
+          }
+        } catch {
+          // Keep existing options; the user can still pick from the current list.
+        }
+      })();
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [needsStudentPicker, studentQuery]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -242,38 +305,83 @@ function InterventionFormFields({
                 {intervention?.student_name ?? student?.student_name ?? ""}
               </div>
             ) : (
-              <select
-                value={studentId}
-                onChange={(event) => setStudentId(event.target.value)}
-                className={inputClass}
-                disabled={loadingOptions}
-                required
-              >
-                <option value="">{loadingOptions ? "กำลังโหลดรายชื่อ…" : "เลือกนักศึกษา"}</option>
-                {students.map((row) => (
-                  <option key={row.id} value={row.id}>
-                    {row.label}
-                  </option>
-                ))}
-              </select>
+              <>
+                <input
+                  type="text"
+                  value={studentPickerLabel}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setStudentPickerLabel(next);
+                    setStudentQuery(next);
+                    const nextTrim = next.trim().toLowerCase();
+                    const matched = students.find(
+                      (row) => row.label.toLowerCase() === nextTrim || row.student_code?.toLowerCase() === nextTrim,
+                    );
+                    setStudentId(matched?.id ?? "");
+                  }}
+                  onBlur={() => {
+                    const typed = studentPickerLabel.trim().toLowerCase();
+                    const matched = students.find(
+                      (row) =>
+                        row.label.toLowerCase() === typed || row.student_code?.toLowerCase() === typed,
+                    );
+                    if (matched) {
+                      setStudentId(matched.id);
+                      setStudentPickerLabel(matched.label);
+                    } else if (!typed) {
+                      setStudentId("");
+                    }
+                  }}
+                  list="student-pick-list"
+                  className={inputClass}
+                  placeholder="พิมพ์รหัสหรือชื่อนักศึกษา แล้วเลือกจากรายการ"
+                  autoComplete="off"
+                  aria-describedby="student-pick-hint"
+                />
+                <datalist id="student-pick-list">
+                  {students.map((row) => (
+                    <option key={row.id} value={row.label} />
+                  ))}
+                </datalist>
+                <p id="student-pick-hint" className="text-[11px] text-slate-500">
+                  {loadingStudentOptions ? "กำลังโหลดรายชื่อนักศึกษา…" : "พิมพ์อย่างน้อย 2 ตัวอักษรเพื่อค้นหา แล้วเลือกจากรายการ"}
+                </p>
+              </>
             )}
           </div>
 
           {isAdmin && (
             <div className="flex flex-col gap-1">
               <label className="text-xs font-medium text-slate-500">ผู้รับผิดชอบเคส</label>
-              <select
-                value={advisorId}
-                onChange={(event) => setAdvisorId(event.target.value)}
+              <input
+                type="text"
+                value={advisorDisplay}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setAdvisorInput(next);
+                  const trimmed = next.trim();
+                  if (!trimmed) {
+                    setAdvisorId("");
+                    return;
+                  }
+                  const matched = advisors.find((item) => item.label.toLowerCase() === trimmed.toLowerCase());
+                  setAdvisorId(matched ? matched.value : "");
+                }}
+                list="advisor-pick-list"
                 className={inputClass}
-              >
-                <option value="">ยังไม่มอบหมาย</option>
+                placeholder="พิมพ์ชื่อผู้ใช้เพื่อค้นหา หรือเลือกจากรายการ"
+                autoComplete="off"
+              />
+              <datalist id="advisor-pick-list">
                 {advisors.map((row) => (
-                  <option key={row.value} value={row.value}>
-                    {row.label}
-                  </option>
+                  <option key={row.value} value={row.label} />
                 ))}
-              </select>
+              </datalist>
+              <p className="text-[11px] text-slate-500">
+                {advisorId
+                  ? "เลือกแล้ว — ลบข้อความเพื่อยกเลิกการมอบหมาย"
+                  : "พิมพ์ได้ และต้องเลือกจากรายการ (คลิกหรือเลือกจากตัวเลือก) จึงจะมอบหมายได้"}
+              </p>
             </div>
           )}
 
