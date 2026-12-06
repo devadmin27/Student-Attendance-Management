@@ -158,12 +158,14 @@ class InstructorDashboardView(APIView):
                 },
                 "โหลดแดชบอร์ดอาจารย์สำเร็จ",
             )
-        own_offerings = Q(instructor=profile) | Q(instructors=profile)
-        offerings = CourseOffering.objects.filter(own_offerings).distinct().select_related(
-            "course", "academic_term"
+        # CourseOffering.instructor is the primary owner (AttendanceSession also has .instructor).
+        offerings = (
+            CourseOffering.objects.filter(instructor=profile)
+            .distinct()
+            .select_related("course", "academic_term")
         )
         sessions_today = AttendanceSession.objects.filter(
-            own_offerings,
+            instructor=profile,
             session_date=timezone.localdate(),
         ).distinct()
         open_session = sessions_today.filter(Q(status="open") | Q(status="paused")).first()
