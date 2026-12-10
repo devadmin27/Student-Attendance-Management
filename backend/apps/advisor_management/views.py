@@ -44,6 +44,8 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
             return [IsAuthenticated(), IsAdminOrInstructorAdvisor()]
         if self.action == "set_status":
             return [IsAuthenticated(), IsAdminOrInstructorAdvisor()]
+        if self.action == "destroy":
+            return [IsAuthenticated(), IsAdmin()]
         return [IsAuthenticated(), IsAdminOrInstructorAdvisor()]
 
     def get_serializer_class(self):
@@ -82,6 +84,25 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
                 services.add_group_owner(group, profile, assigned_by=self.request.user)
             except ValidationError:
                 pass
+
+    def destroy(self, request, *args, **kwargs):
+        if request.user.role != "admin":
+            return Response({"detail": "เฉพาะผู้ดูแลระบบเท่านั้น"}, status=status.HTTP_403_FORBIDDEN)
+        group = self.get_object()
+        if group.status == AdvisorGroup.STATUS_ACTIVE:
+            return Response(
+                {"detail": "ไม่สามารถลบกลุ่มที่ยังสถานะ active ได้ กรุณาปิดใช้งานหรือจัดเก็บก่อน"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            group.delete()
+        except Exception as e:
+            # Common: protected FK (program/class_group/term) or existing related rows that block delete
+            return Response(
+                {"detail": "ไม่สามารถลบกลุ่มได้ เนื่องจากมีข้อมูลที่เกี่ยวข้อง (เช่น อาจารย์/สมาชิก/ประวัติ) หรือข้อจำกัดของข้อมูล กรุณาลบ/ยกเลิกความเชื่อมโยงที่เกี่ยวข้องก่อน หรือตั้งสถานะเป็น archived แทน"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["post"], url_path="set-status")
     def set_status(self, request, pk=None):
@@ -166,18 +187,39 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
             return Response(AdvisorGroupMembershipSerializer(qs, many=True).data)
         if request.user.role != "admin" and not services.user_is_group_owner(request.user, group):
             return Response({"detail": "เฉพาะผู้ดูแลระบบหรือที่ปรึกษาหลักของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
-        student_id = request.data.get("student")
         is_primary = bool(request.data.get("is_primary", False))
         note = request.data.get("note") or ""
-        try:
-            student = StudentProfile.objects.select_related("user").get(pk=student_id)
-        except StudentProfile.DoesNotExist:
-            return Response({"detail": "ไม่พบนักศึกษา"}, status=status.HTTP_404_NOT_FOUND)
-        try:
-            mem = services.add_member_to_group(group, student, is_primary=is_primary, note=note, added_by=request.user)
-        except ValidationError as e:
-            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(AdvisorGroupMembershipSerializer(mem).data, status=status.HTTP_201_CREATED)
+        student_ids = request.data.get("student_ids")
+        if student_ids is None:
+            single = request.data.get("student")
+            student_ids = [single] if single else []
+        if not isinstance(student_ids, (list, tuple)):
+            return Response({"detail": "student_ids ต้องเป็นรายการ"}, status=status.HTTP_400_BAD_REQUEST)
+        created = []
+        errors = []
+        for sid in student_ids:
+            if not sid:
+                continue
+            try:
+                student = StudentProfile.objects.select_related("user").get(pk=sid)
+            except StudentProfile.DoesNotExist:
+                errors.append({"student_id": str(sid), "detail": "ไม่พบนักศึกษา"})
+                continue
+            try:
+                mem = services.add_member_to_group(
+                    group, student, is_primary=is_primary, note=note, added_by=request.user
+                )
+                created.append(mem)
+            except ValidationError as e:
+                errors.append({"student_id": str(sid), "detail": str(e)})
+        if not created and errors:
+            return Response({"detail": "ไม่สามารถเพิ่มนักศึกษาได้", "errors": errors}, status=status.HTTP_400_BAD_REQUEST)
+        if created:
+            data = AdvisorGroupMembershipSerializer(created, many=True).data
+            if errors:
+                return Response({"data": data, "errors": errors}, status=status.HTTP_201_CREATED)
+            return Response(data, status=status.HTTP_201_CREATED)
+        return Response({"detail": "กรุณาเลือกนักศึกษา"}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"], url_path=r"members/(?P<membership_id>[^/.]+)/end")
     def end_member(self, request, pk=None, membership_id=None):

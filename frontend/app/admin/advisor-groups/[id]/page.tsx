@@ -1,0 +1,513 @@
+"use client";
+
+import { Suspense, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import AppShell from "@/components/AppShell";
+import { StatusBadge } from "@/components/ui";
+import { useRequireRole } from "@/lib/auth-context";
+import { ApiError, samsRequest } from "@/lib/api";
+import { alertError, confirmDelete, toastSuccess } from "@/lib/swal";
+import { loadInstructors, loadStudents, type Option } from "@/lib/options";
+
+type AdvisorLink = {
+  id: string;
+  instructor: string;
+  instructor_name: string;
+  role_in_group: string;
+  assigned_at: string;
+  ended_at: string | null;
+};
+
+type MemberRow = {
+  id: string;
+  student: string;
+  student_code: string;
+  student_name: string;
+  is_primary: boolean;
+  joined_at: string;
+  ended_at: string | null;
+  note: string;
+};
+
+type GroupDetail = {
+  id: string;
+  program_name?: string | null;
+  class_group_name?: string | null;
+  academic_term_label?: string | null;
+  academic_year_level: number;
+  group_name: string;
+  status: string;
+  note?: string;
+  advisor_links: AdvisorLink[];
+  memberships: MemberRow[];
+};
+
+type GroupOption = {
+  id: string;
+  group_name: string;
+  program_name?: string | null;
+  class_group_name?: string | null;
+  academic_term_label?: string | null;
+  status?: string;
+};
+
+function AdminAdvisorGroupDetailContent() {
+  const user = useRequireRole(["admin"]);
+  const params = useParams<{ id: string }>();
+  const groupId = params?.id;
+
+  const [group, setGroup] = useState<GroupDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [instructors, setInstructors] = useState<Option[]>([]);
+  const [students, setStudents] = useState<Option[]>([]);
+  const [advisorPick, setAdvisorPick] = useState("");
+  const [advisorRole, setAdvisorRole] = useState("co_advisor");
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [studentPrimary, setStudentPrimary] = useState(false);
+  const [moveTarget, setMoveTarget] = useState<Record<string, string>>({});
+  const [otherGroups, setOtherGroups] = useState<GroupOption[]>([]);
+  const [studentSearch, setStudentSearch] = useState("");
+
+  const load = useCallback(async () => {
+    if (!groupId) return;
+    setLoading(true);
+    try {
+      const { data } = await samsRequest<GroupDetail>({
+        url: `/advisor-management/groups/${groupId}/`,
+        method: "GET",
+      });
+      setGroup(data);
+    } catch (e) {
+      await alertError("โหลดรายละเอียดกลุ่มไม่สำเร็จ", e instanceof ApiError ? e.message : undefined);
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId]);
+
+  useEffect(() => {
+    if (!user || !groupId) return;
+    void load();
+    void (async () => {
+      try {
+        const [ins, st] = await Promise.all([loadInstructors(), loadStudents()]);
+        setInstructors(ins);
+        setStudents(st);
+      } catch {
+        // ignore
+      }
+      try {
+        const res = await samsRequest<GroupOption[] | { data?: GroupOption[] }>({
+          url: "/advisor-management/groups/",
+          method: "GET",
+        });
+        const list = Array.isArray(res.data) ? res.data : res.data?.data ?? [];
+        setOtherGroups(list.filter((g) => g.id !== groupId));
+      } catch {
+        // ignore
+      }
+    })();
+  }, [user, groupId, load]);
+
+  async function addAdvisor() {
+    if (!groupId || !advisorPick) return;
+    try {
+      await samsRequest({
+        url: `/advisor-management/groups/${groupId}/advisors/`,
+        method: "POST",
+        data: { instructor: advisorPick, role_in_group: advisorRole },
+      });
+      await toastSuccess("เพิ่มอาจารย์ที่ปรึกษาแล้ว");
+      setAdvisorPick("");
+      await load();
+    } catch (e) {
+      await alertError("เพิ่มอาจารย์ไม่สำเร็จ", e instanceof ApiError ? e.message : undefined);
+    }
+  }
+
+  async function endAdvisor(linkId: string) {
+    if (!groupId) return;
+    const ok = await confirmDelete("ต้องการสิ้นสุดบทบาทอาจารย์คนนี้ในกลุ่มหรือไม่?");
+    if (!ok) return;
+    try {
+      await samsRequest({
+        url: `/advisor-management/groups/${groupId}/advisors/${linkId}/end/`,
+        method: "POST",
+      });
+      await toastSuccess("ดำเนินการแล้ว");
+      await load();
+    } catch (e) {
+      await alertError("ดำเนินการไม่สำเร็จ", e instanceof ApiError ? e.message : undefined);
+    }
+  }
+
+  async function addMembers() {
+    if (!groupId || selectedStudentIds.length === 0) {
+      await alertError("กรุณาเลือกนักศึกษาก่อน");
+      return;
+    }
+    try {
+      const { data } = await samsRequest<{ data?: MemberRow[]; errors?: { student_id: string; detail: string }[] }>({
+        url: `/advisor-management/groups/${groupId}/members/`,
+        method: "POST",
+        data: { student_ids: selectedStudentIds, is_primary: studentPrimary },
+      });
+      const errs = (data as { errors?: { student_id: string; detail: string }[] })?.errors;
+      if (errs && errs.length > 0) {
+        const msg = errs.map((x) => x.detail).slice(0, 5).join("\n");
+        await alertError("เพิ่มบางรายไม่สำเร็จ", msg);
+      } else {
+        await toastSuccess("เพิ่มนักศึกษาแล้ว");
+      }
+      setSelectedStudentIds([]);
+      setStudentPrimary(false);
+      await load();
+    } catch (e) {
+      await alertError("เพิ่มนักศึกษาไม่สำเร็จ", e instanceof ApiError ? e.message : undefined);
+    }
+  }
+
+  async function endMember(membershipId: string) {
+    if (!groupId) return;
+    const ok = await confirmDelete("ต้องการลบนักศึกษาออกจากกลุ่ม (สิ้นสุดการอยู่กลุ่ม) หรือไม่?");
+    if (!ok) return;
+    try {
+      await samsRequest({
+        url: `/advisor-management/groups/${groupId}/members/${membershipId}/end/`,
+        method: "POST",
+      });
+      await toastSuccess("ดำเนินการแล้ว");
+      await load();
+    } catch (e) {
+      await alertError("ดำเนินการไม่สำเร็จ", e instanceof ApiError ? e.message : undefined);
+    }
+  }
+
+  async function moveMember(membershipId: string) {
+    if (!groupId) return;
+    const target = moveTarget[membershipId];
+    if (!target) {
+      await alertError("กรุณาเลือกกลุ่มปลายทาง");
+      return;
+    }
+    try {
+      await samsRequest({
+        url: `/advisor-management/groups/${groupId}/members/${membershipId}/move/`,
+        method: "POST",
+        data: { target_group: target, make_primary: false },
+      });
+      await toastSuccess("ย้ายนักศึกษาแล้ว");
+      await load();
+    } catch (e) {
+      await alertError("ย้ายไม่สำเร็จ", e instanceof ApiError ? e.message : undefined);
+    }
+  }
+
+  async function deleteGroup() {
+    if (!groupId || !group) return;
+    if (group.status === "active") {
+      await alertError("ไม่สามารถลบกลุ่มที่ยัง active ได้", "กรุณาเปลี่ยนสถานะเป็น inactive หรือ archived ก่อน");
+      return;
+    }
+    const ok = await confirmDelete(`ต้องการลบกลุ่ม “${group.group_name}” หรือไม่? การลบอาจไม่สำเร็จหากมีกลุ่มข้อมูลที่เกี่ยวข้อง`);
+    if (!ok) return;
+    try {
+      await samsRequest({
+        url: `/advisor-management/groups/${groupId}/`,
+        method: "DELETE",
+      });
+      await toastSuccess("ลบกลุ่มแล้ว");
+      window.location.href = "/admin/advisor-groups";
+    } catch (e) {
+      await alertError("ลบกลุ่มไม่สำเร็จ", e instanceof ApiError ? e.message : undefined);
+    }
+  }
+
+  const activeAdvisors = group?.advisor_links?.filter((a) => !a.ended_at) ?? [];
+  const activeMembers = group?.memberships?.filter((m) => !m.ended_at) ?? [];
+
+  return (
+    <AppShell title="รายละเอียดกลุ่มที่ปรึกษา">
+      {!user ? null : loading || !group ? (
+        <p className="animate-pulse text-slate-500">กำลังโหลด…</p>
+      ) : (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <Link href="/admin/advisor-groups" className="text-sm text-blue-700 hover:underline">
+                ← กลับรายการ
+              </Link>
+              <h2 className="mt-1 text-lg font-semibold text-slate-900">{group.group_name}</h2>
+              <p className="text-sm text-slate-600">
+                {group.program_name ?? "-"} · {group.class_group_name ?? "-"} · ชั้นปี {group.academic_year_level} ·{" "}
+                {group.academic_term_label ?? "-"}
+              </p>
+              <div className="mt-1">
+                <StatusBadge status={group.status} />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {group.status !== "active" ? (
+                <button
+                  type="button"
+                  onClick={deleteGroup}
+                  className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-100"
+                >
+                  ลบกลุ่ม (เฉพาะ inactive/archived)
+                </button>
+              ) : (
+                <span className="text-xs text-slate-500">เปลี่ยนสถานะเป็น inactive/archived ก่อนจึงจะลบได้</span>
+              )}
+            </div>
+          </div>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h3 className="mb-3 text-sm font-semibold text-slate-800">อาจารย์ที่ปรึกษาในกลุ่ม</h3>
+            <div className="mb-3 flex flex-wrap gap-2">
+              <select
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                value={advisorPick}
+                onChange={(e) => setAdvisorPick(e.target.value)}
+              >
+                <option value="">— เลือกอาจารย์ —</option>
+                {instructors.map((i) => (
+                  <option key={i.value} value={i.value}>
+                    {i.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                value={advisorRole}
+                onChange={(e) => setAdvisorRole(e.target.value)}
+              >
+                <option value="owner">owner</option>
+                <option value="co_advisor">co_advisor</option>
+              </select>
+              <button
+                type="button"
+                onClick={addAdvisor}
+                className="rounded-lg bg-blue-700 px-3 py-2 text-sm text-white hover:bg-blue-800"
+              >
+                เพิ่ม
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b text-xs text-slate-500">
+                  <tr>
+                    <th className="px-2 py-2">ชื่อ</th>
+                    <th className="px-2 py-2">บทบาท</th>
+                    <th className="px-2 py-2" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeAdvisors.map((a) => (
+                    <tr key={a.id} className="border-b border-slate-100 last:border-0">
+                      <td className="px-2 py-2">{a.instructor_name}</td>
+                      <td className="px-2 py-2">{a.role_in_group}</td>
+                      <td className="px-2 py-2">
+                        <button
+                          type="button"
+                          onClick={() => endAdvisor(a.id)}
+                          className="text-red-600 hover:underline"
+                        >
+                          สิ้นสุด
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {activeAdvisors.length === 0 && (
+                    <tr>
+                      <td colSpan={3} className="px-2 py-3 text-slate-500">
+                        ยังไม่มีอาจารย์ในกลุ่ม
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+            <h3 className="mb-3 text-sm font-semibold text-slate-800">นักศึกษาในกลุ่ม</h3>
+            <div className="mb-3 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={studentPrimary}
+                    onChange={(e) => setStudentPrimary(e.target.checked)}
+                  />
+                  เป็นที่ปรึกษาหลัก (primary) — ใช้กับรายการที่เลือก
+                </label>
+              </div>
+              <div className="space-y-2">
+                <label className="block text-sm text-slate-700">
+                  ค้นหานักศึกษา
+                  <input
+                    type="text"
+                    className="mt-1 w-full max-w-md rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    placeholder="พิมพ์รหัสหรือชื่อ…"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                  />
+                </label>
+                <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/50 p-2">
+                  {(() => {
+                    const q = studentSearch.trim().toLowerCase();
+                    const filtered = q
+                      ? students.filter((s) => (s.label || "").toLowerCase().includes(q))
+                      : students;
+                    if (filtered.length === 0) {
+                      return <p className="px-2 py-3 text-sm text-slate-500">ไม่พบนักศึกษาตามคำค้น</p>;
+                    }
+                    return (
+                      <ul className="space-y-1">
+                        {filtered.map((s) => {
+                          const checked = selectedStudentIds.includes(s.value);
+                          return (
+                            <li key={s.value}>
+                              <label className="flex cursor-pointer items-start gap-2 rounded px-2 py-1.5 text-sm hover:bg-white">
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5"
+                                  checked={checked}
+                                  onChange={() => {
+                                    setSelectedStudentIds((prev) =>
+                                      prev.includes(s.value)
+                                        ? prev.filter((id) => id !== s.value)
+                                        : [...prev, s.value],
+                                    );
+                                  }}
+                                />
+                                <span className="text-slate-800">{s.label}</span>
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    );
+                  })()}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const q = studentSearch.trim().toLowerCase();
+                      const filtered = q
+                        ? students.filter((s) => (s.label || "").toLowerCase().includes(q))
+                        : students;
+                      setSelectedStudentIds((prev) => {
+                        const set = new Set(prev);
+                        filtered.forEach((s) => set.add(s.value));
+                        return Array.from(set);
+                      });
+                    }}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+                  >
+                    เลือกทั้งหมดที่แสดง
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedStudentIds([])}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+                  >
+                    ล้างที่เลือก
+                  </button>
+                  <button
+                    type="button"
+                    onClick={addMembers}
+                    className="rounded-lg bg-blue-700 px-3 py-2 text-sm text-white hover:bg-blue-800"
+                  >
+                    เพิ่มที่เลือก ({selectedStudentIds.length})
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b text-xs text-slate-500">
+                  <tr>
+                    <th className="px-2 py-2">รหัส</th>
+                    <th className="px-2 py-2">ชื่อ</th>
+                    <th className="px-2 py-2">Primary</th>
+                    <th className="px-2 py-2">ย้ายไปกลุ่ม</th>
+                    <th className="px-2 py-2" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeMembers.map((m) => (
+                    <tr key={m.id} className="border-b border-slate-100 last:border-0">
+                      <td className="px-2 py-2">{m.student_code}</td>
+                      <td className="px-2 py-2">{m.student_name}</td>
+                      <td className="px-2 py-2">{m.is_primary ? "ใช่" : "—"}</td>
+                      <td className="px-2 py-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <select
+                            className="max-w-[16rem] rounded border border-slate-300 px-2 py-1 text-xs"
+                            value={moveTarget[m.id] ?? ""}
+                            onChange={(e) => setMoveTarget((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                          >
+                            <option value="">— เลือกกลุ่มปลายทาง —</option>
+                            {otherGroups.map((g) => (
+                              <option key={g.id} value={g.id}>
+                                {g.group_name}
+                                {g.program_name ? ` (${g.program_name})` : ""}
+                                {g.class_group_name ? ` / ${g.class_group_name}` : ""}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => moveMember(m.id)}
+                            className="rounded bg-slate-700 px-2 py-1 text-xs text-white"
+                          >
+                            ย้าย
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-2 py-2">
+                        <button
+                          type="button"
+                          onClick={() => endMember(m.id)}
+                          className="text-red-600 hover:underline"
+                        >
+                          ลบออก
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {activeMembers.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-2 py-3 text-slate-500">
+                        ยังไม่มีนักศึกษาในกลุ่ม
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-2 text-xs text-slate-500">
+              เลือกกลุ่มปลายทางจากรายการ (ยกเว้นกลุ่มปัจจุบัน) แล้วกด &quot;ย้าย&quot;
+            </p>
+          </section>
+        </div>
+      )}
+    </AppShell>
+  );
+}
+
+export default function Page() {
+  return (
+    <Suspense
+      fallback={
+        <AppShell title="รายละเอียดกลุ่มที่ปรึกษา">
+          <p className="animate-pulse text-slate-500">กำลังโหลด…</p>
+        </AppShell>
+      }
+    >
+      <AdminAdvisorGroupDetailContent />
+    </Suspense>
+  );
+}
