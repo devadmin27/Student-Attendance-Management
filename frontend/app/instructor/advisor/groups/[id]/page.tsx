@@ -23,12 +23,32 @@ type MemberRow = {
   id: string;
   student: string;
   student_code: string;
-  student_name: string;
+  student_name?: string | null;
+  full_name?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
+  student_full_name?: string | null;
   is_primary: boolean;
   joined_at: string;
   ended_at: string | null;
   note: string;
 };
+
+function getMemberDisplayName(m: MemberRow) {
+  const anyM = m as any;
+  const direct =
+    (m.student_name && String(m.student_name).trim()) ||
+    (m.full_name && String(m.full_name).trim()) ||
+    (m.student_full_name && String(m.student_full_name).trim());
+  if (direct) return direct;
+  const fn = (m.first_name && String(m.first_name).trim()) || (anyM.student?.first_name && String(anyM.student.first_name).trim());
+  const ln = (m.last_name && String(m.last_name).trim()) || (anyM.student?.last_name && String(anyM.student.last_name).trim());
+  const combined = [fn, ln].filter(Boolean).join(" ").trim();
+  if (combined) return combined;
+  const nested = anyM.student?.full_name || anyM.student?.user?.full_name || anyM.student?.name;
+  if (nested && String(nested).trim()) return String(nested).trim();
+  return "-";
+}
 
 type GroupDetail = {
   id: string;
@@ -319,7 +339,7 @@ function InstructorAdvisorGroupDetailContent() {
                 <tbody>
                   {activeAdvisors.map((a) => (
                     <tr key={a.id} className="border-b border-slate-100 last:border-0">
-                      <td className="px-2 py-2">{a.instructor_name}</td>
+                      <td className="px-2 py-2">{(a.instructor_name && String(a.instructor_name).trim()) || "-"}</td>
                       <td className="px-2 py-2">{a.role_in_group}</td>
                       {canManageAdvisors && (
                         <td className="px-2 py-2">
@@ -464,7 +484,7 @@ function InstructorAdvisorGroupDetailContent() {
                 {activeMembers.map((m) => (
                   <tr key={m.id} className="border-b border-slate-100 last:border-0">
                     <td className="px-2 py-2">{m.student_code}</td>
-                    <td className="px-2 py-2">{m.student_name}</td>
+                    <td className="px-2 py-2">{getMemberDisplayName(m)}</td>
                     <td className="px-2 py-2">{m.is_primary ? "ใช่" : "—"}</td>
                     {canManageMembers && (
                       <td className="px-2 py-2">

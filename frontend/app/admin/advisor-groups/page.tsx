@@ -297,10 +297,10 @@ export default function AdminAdvisorGroupsPage() {
                     {filtered.map((r) => (
                       <tr key={r.id} className="border-b border-slate-100 last:border-0">
                         <td className="px-2 py-2 font-medium text-slate-800">{r.group_name}</td>
-                        <td className="px-2 py-2 text-slate-600">{r.program_name ?? "—"}</td>
-                        <td className="px-2 py-2 text-slate-600">{r.class_group_name ?? "—"}</td>
+                        <td className="px-2 py-2 text-slate-600">{(r.program_name && String(r.program_name).trim()) || "—"}</td>
+                        <td className="px-2 py-2 text-slate-600">{(r.class_group_name && String(r.class_group_name).trim()) || "—"}</td>
                         <td className="px-2 py-2 text-slate-600">
-                          ชั้นปี {r.academic_year_level} / {r.academic_term_label ?? "—"}
+                          ชั้นปี {r.academic_year_level} / {(r.academic_term_label && String(r.academic_term_label).trim()) || "—"}
                         </td>
                         <td className="px-2 py-2"><StatusBadge status={r.status} /></td>
                         <td className="px-2 py-2">

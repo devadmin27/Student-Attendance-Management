@@ -330,9 +330,19 @@ class MeStudentsView(APIView):
                 "student_id": str(m.student_id),
                 "student_code": m.student.student_code,
                 "student_name": (
-                    m.student.user.get_full_name()
-                    if hasattr(m.student.user, "get_full_name")
-                    else str(m.student.user)
+                    " ".join(
+                        p
+                        for p in [
+                            (getattr(m.student, "first_name", "") or "").strip(),
+                            (getattr(m.student, "last_name", "") or "").strip(),
+                        ]
+                        if p
+                    )
+                    or (
+                        m.student.user.get_full_name().strip()
+                        if hasattr(m.student.user, "get_full_name") and m.student.user.get_full_name().strip()
+                        else (getattr(m.student.user, "username", "") or "").strip()
+                    )
                 ),
                 "advisor_group_id": str(m.advisor_group_id),
                 "advisor_group_name": m.advisor_group.group_name,
