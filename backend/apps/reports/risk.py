@@ -976,8 +976,51 @@ def _compute_rows_for_student_id(student_id):
         load_active_rules(),
         program_id=bucket["program_id"],
         class_group_id=bucket["class_group_id"],
+        term_id=None,
     )
     return [_compute_one(bucket, leave_index, rule)], {"students": 1}
+
+
+def compute_risk_rows_for_students(
+    students_qs, filters: dict | None = None
+) -> tuple[list[dict], dict]:
+    """Batch compute risk rows for given StudentProfile queryset (read-only).
+
+    ``filters`` may include ``term`` (AcademicTerm id), ``date_from``, ``date_to``
+    (same keys as reports filters). Used by Advisor Management dashboard summary.
+    """
+    filters = filters or {}
+    from apps.accounts.models import StudentProfile
+
+    if hasattr(students_qs, "values_list"):
+        ids = list(students_qs.values_list("id", flat=True))
+    else:
+        ids = [getattr(s, "id", s) for s in students_qs]
+    if not ids:
+        return [], {"students": 0}
+    students = StudentProfile.objects.filter(id__in=ids)
+    grouped, leave_index = _risk_dataset(students, filters)
+    if not grouped:
+        return [], {"students": 0}
+    rules = load_active_rules()
+    term_id = filters.get("term")
+    rows = []
+    for bucket in grouped.values():
+        rule = resolve_rule(
+            rules,
+            program_id=bucket.get("program_id"),
+            class_group_id=bucket.get("class_group_id"),
+            term_id=term_id,
+        )
+        rows.append(_compute_one(bucket, leave_index, rule))
+    rows.sort(
+        key=lambda row: (
+            -RISK_LEVEL_ORDER.get(row["risk_level"], 0),
+            row.get("attendance_rate", 0),
+            row.get("student_code", ""),
+        )
+    )
+    return rows, {"students": len(rows)}
 
 
 def recalculate(user, filters: dict) -> dict:

@@ -36,5 +36,6 @@ urlpatterns = [
     path("", include("apps.leaves.urls")),
     path("", include("apps.reports.urls")),
     path("", include("apps.audit.urls")),
+    path("advisor-management/", include("apps.advisor_management.urls")),
 ]
 

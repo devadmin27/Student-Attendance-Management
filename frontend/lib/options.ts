@@ -23,11 +23,18 @@ async function fetchAllPages(
   const out: Option[] = [];
   let page = 1;
   for (;;) {
-    const { data, envelope } = await samsRequest<MetaOptionData>({
+    const { data, envelope } = await samsRequest<unknown>({
       url: basePath,
       params: { ...params, page, page_size: 100 },
     });
-    const rows = data.results ?? (Array.isArray(data) ? (data as unknown as Record<string, unknown>[]) : []);
+    let rows: Record<string, unknown>[] = [];
+    if (Array.isArray(data)) {
+      rows = data as Record<string, unknown>[];
+    } else if (data && typeof data === "object") {
+      const obj = data as Record<string, unknown>;
+      if (Array.isArray(obj.results)) rows = obj.results as Record<string, unknown>[];
+      else if (Array.isArray(obj.data)) rows = obj.data as Record<string, unknown>[];
+    }
     for (const row of rows) {
       if (filterRow && !filterRow(row)) continue;
       const label = labelKeys
@@ -52,10 +59,10 @@ export type OptionsKey =
   | "academic-terms"
   | "courses"
   | "course-offerings"
-  | "course-offerings-active" // เฉพาะ offering ที่ยังไม่จบภาคเรียน/ยกเลิก
+  | "course-offerings-active"
   | "instructors"
   | "students"
-  | "users" // อาจารย์และผู้ดูแลระบบ (สำหรับผู้รับผิดชอบ Workflow)
+  | "users"
   | "enrollments"
   | "schedules";
 
@@ -117,4 +124,12 @@ export async function loadUserOptions(
       return true;
     })
     .sort((a, b) => a.label.localeCompare(b.label, "th"));
+}
+
+export async function loadInstructors(): Promise<Option[]> {
+  return loadOptions("instructors");
+}
+
+export async function loadStudents(): Promise<Option[]> {
+  return loadOptions("students");
 }

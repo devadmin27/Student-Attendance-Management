@@ -58,6 +58,15 @@ export async function confirmDialog(options: {
   return result.isConfirmed;
 }
 
+export async function confirmDelete(text?: string): Promise<boolean> {
+  return confirmDialog({
+    title: "ยืนยันการลบ/สิ้นสุดรายการ",
+    text,
+    confirmText: "ยืนยัน",
+    icon: "warning",
+  });
+}
+
 /** Escape untrusted API strings before putting them in a SweetAlert `html` body. */
 function escapeHtml(value: string): string {
   return value

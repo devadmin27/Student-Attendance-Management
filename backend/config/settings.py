@@ -110,6 +110,7 @@ INSTALLED_APPS = [
     "apps.reports",
     "apps.audit",
     "apps.dashboard",
+    "apps.advisor_management",
 ]
 
 MIDDLEWARE = [

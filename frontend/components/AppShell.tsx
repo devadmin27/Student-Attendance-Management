@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { useAuth, type Role } from "@/lib/auth-context";
 import { samsRequest } from "@/lib/api";
 
@@ -72,6 +72,17 @@ const ADMIN_MENU: RoleMenu = {
       ],
     },
     {
+      id: "advisor-management",
+      label: "อาจารย์ที่ปรึกษา",
+      items: [
+        {
+          href: "/admin/advisor-groups",
+          label: "จัดการอาจารย์ที่ปรึกษา",
+          icon: "🧭",
+        },
+      ],
+    },
+    {
       id: "reports",
       label: "รายงานและวิเคราะห์",
       items: [
@@ -125,6 +136,15 @@ const ADMIN_MENU: RoleMenu = {
 const INSTRUCTOR_MENU: RoleMenu = {
   top: { href: "/instructor/dashboard", label: "ภาพรวม", icon: "📊" },
   sections: [
+    {
+      id: "advisor",
+      label: "อาจารย์ที่ปรึกษา",
+      items: [
+        { href: "/instructor/advisor/dashboard", label: "แดชบอร์ดที่ปรึกษา", icon: "🧭" },
+        { href: "/instructor/advisor/students", label: "นักศึกษาในที่ปรึกษา", icon: "🎓" },
+        { href: "/instructor/advisor/groups", label: "จัดการกลุ่มที่ปรึกษา", icon: "🗂️" },
+      ],
+    },
     {
       id: "my-teaching",
       label: "การสอนของฉัน",
@@ -260,9 +280,7 @@ function SidebarNav({
 }) {
   const pathname = usePathname() ?? "";
   const menu = MENU_BY_ROLE[role];
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>(
-    () => readOpenSections(role),
-  );
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() => readOpenSections(role));
   const [query, setQuery] = useState("");
 
   const activeSectionId = useMemo(() => {
@@ -314,14 +332,14 @@ function SidebarNav({
   }, [normalizedQuery, searchable]);
 
   const toggleSection = (id: string) => {
-    if (id === activeSectionId) return; // keep the current page visible
+    if (id === activeSectionId) return;
     setOpenSections((prev) => {
       const next = { ...prev, [id]: !(prev[id] ?? false) };
       if (typeof window !== "undefined") {
         try {
           window.localStorage.setItem(storageKey(role), JSON.stringify(next));
         } catch {
-          // private mode / quota — collapse state just won't persist
+          // ignore
         }
       }
       return next;
@@ -346,12 +364,7 @@ function SidebarNav({
             : "text-slate-700 hover:bg-blue-50 hover:text-blue-800"
         }`}
       >
-        {active && (
-          <span
-            aria-hidden
-            className="absolute inset-y-1 left-0 w-1 rounded-full bg-blue-600"
-          />
-        )}
+        {active && <span aria-hidden className="absolute inset-y-1 left-0 w-1 rounded-full bg-blue-600" />}
         <span aria-hidden>{item.icon}</span>
         <span className="min-w-0 flex-1 truncate">{item.label}</span>
         {badgeCount > 0 && (
@@ -370,9 +383,7 @@ function SidebarNav({
     <nav className="flex min-h-full flex-col p-3">
       <div className="px-3 pb-3 pt-2">
         <div className="text-lg font-bold text-blue-900">SAMS</div>
-        <div className="text-xs text-slate-500">
-          Student Attendance Mgmt. System
-        </div>
+        <div className="text-xs text-slate-500">Student Attendance Mgmt. System</div>
       </div>
 
       {showSearch && (
@@ -394,18 +405,12 @@ function SidebarNav({
       {normalizedQuery ? (
         <div className="flex flex-col gap-3 pb-2">
           {searchGroups.length === 0 ? (
-            <p className="px-3 py-2 text-sm text-slate-500">
-              ไม่พบเมนูที่ค้นหา
-            </p>
+            <p className="px-3 py-2 text-sm text-slate-500">ไม่พบเมนูที่ค้นหา</p>
           ) : (
             searchGroups.map((group) => (
               <div key={group.id} className="flex flex-col gap-0.5">
-                <div className="px-3 text-[11px] font-medium text-slate-400">
-                  {group.label}
-                </div>
-                {group.items.map((item) =>
-                  renderLink(item, `search-${group.id}-`),
-                )}
+                <div className="px-3 text-[11px] font-medium text-slate-400">{group.label}</div>
+                {group.items.map((item) => renderLink(item, `search-${group.id}-`))}
               </div>
             ))
           )}
@@ -418,17 +423,14 @@ function SidebarNav({
             const isCurrent = section.id === activeSectionId;
             const open = isCurrent || openSections[section.id] === true;
             const sectionBadge = section.items.reduce(
-              (total, item) =>
-                total + (item.badge === "leave-inbox" ? inboxCount : 0),
+              (total, item) => total + (item.badge === "leave-inbox" ? inboxCount : 0),
               0,
             );
             const headerContent = (
               <>
                 <span
                   aria-hidden
-                  className={`inline-block text-[10px] transition-transform ${
-                    open ? "rotate-90" : ""
-                  }`}
+                  className={`inline-block text-[10px] transition-transform ${open ? "rotate-90" : ""}`}
                 >
                   ▶
                 </span>
@@ -444,7 +446,6 @@ function SidebarNav({
               "flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-500";
             return (
               <div key={section.id} className="mt-1">
-                {/* The section holding the current page always stays open. */}
                 {isCurrent ? (
                   <div className={headerClass}>{headerContent}</div>
                 ) : (
@@ -462,12 +463,7 @@ function SidebarNav({
                   <div className="mt-0.5 flex flex-col gap-0.5 pl-2">
                     {section.items.map((item) => (
                       <div key={`${section.id}${item.href}`}>
-                        {item.dividerBefore && (
-                          <div
-                            aria-hidden
-                            className="my-1 border-t border-slate-100"
-                          />
-                        )}
+                        {item.dividerBefore && <div aria-hidden className="my-1 border-t border-slate-100" />}
                         {renderLink(item, `${section.id}-`)}
                       </div>
                     ))}
@@ -496,7 +492,7 @@ function SidebarNav({
   );
 }
 
-export default function AppShell({
+function AppShellInner({
   children,
   title,
 }: {
@@ -522,7 +518,7 @@ export default function AppShell({
         });
         if (!cancelled) setInboxCount(envelope.pagination?.count ?? 0);
       } catch {
-        // Badge is best-effort — never block the menu on a count failure.
+        // ignore
       }
     })();
     return () => {
@@ -542,13 +538,7 @@ export default function AppShell({
     <div className="min-h-screen bg-slate-50">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 overflow-y-auto border-r border-slate-200 bg-white lg:block">
-        {user && (
-          <SidebarNav
-            role={user.role}
-            inboxCount={inboxCount}
-            onLogout={() => void logout()}
-          />
-        )}
+        {user && <SidebarNav role={user.role} inboxCount={inboxCount} onLogout={() => void logout()} />}
       </aside>
 
       {/* Mobile drawer */}
@@ -607,5 +597,19 @@ export default function AppShell({
         </footer>
       </div>
     </div>
+  );
+}
+
+export default function AppShell({ children, title }: { children: React.ReactNode; title: string }) {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+          <div className="animate-pulse text-slate-500">กำลังโหลดระบบ…</div>
+        </div>
+      }
+    >
+      <AppShellInner title={title}>{children}</AppShellInner>
+    </Suspense>
   );
 }
