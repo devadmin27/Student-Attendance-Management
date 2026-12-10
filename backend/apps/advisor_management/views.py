@@ -1,9 +1,11 @@
-"""Advisor Management views (Phase 1)."""
+"""Advisor Management views (Phase 1+2)."""
 from django.core.exceptions import ValidationError
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.accounts.models import InstructorProfile, StudentProfile
 from apps.advisor_management.models import (
@@ -13,8 +15,6 @@ from apps.advisor_management.models import (
 )
 from apps.advisor_management.permissions import (
     IsAdmin,
-    IsAdminOrGroupAdvisor,
-    IsAdminOrGroupOwner,
     IsAdminOrInstructorAdvisor,
 )
 from apps.advisor_management.serializers import (
@@ -24,6 +24,10 @@ from apps.advisor_management.serializers import (
     AdvisorGroupMembershipSerializer,
 )
 from apps.advisor_management import services
+from apps.advisor_management import services_dashboard
+from apps.advisor_management import services_executive
+from apps.reports import risk as risk_service
+from apps.reports import services as report_services
 
 
 class AdvisorGroupViewSet(viewsets.ModelViewSet):
@@ -34,14 +38,12 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
     )
 
     def get_permissions(self):
-        if self.action in ("list", "retrieve", "me_groups", "me_students"):
+        if self.action in ("list", "retrieve"):
             return [IsAuthenticated(), IsAdminOrInstructorAdvisor()]
         if self.action == "create":
-            # Admin creates groups; instructors may be allowed later but spec says admin manages groups — allow admin only for create now
-            return [IsAuthenticated(), IsAdmin()]
+            return [IsAuthenticated(), IsAdminOrInstructorAdvisor()]
         if self.action == "set_status":
-            return [IsAuthenticated(), IsAdmin()]
-        # advisors/members sub-actions use object permission checks inside
+            return [IsAuthenticated(), IsAdminOrInstructorAdvisor()]
         return [IsAuthenticated(), IsAdminOrInstructorAdvisor()]
 
     def get_serializer_class(self):
@@ -84,6 +86,11 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="set-status")
     def set_status(self, request, pk=None):
         group = self.get_object()
+        if request.user.role != "admin" and not services.user_is_group_owner(request.user, group):
+            return Response(
+                {"detail": "เฉพาะผู้ดูแลระบบหรือที่ปรึกษาหลักของกลุ่ม"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         new_status = request.data.get("status")
         if new_status not in dict(AdvisorGroup.STATUS_CHOICES):
             return Response({"detail": "status ไม่ถูกต้อง"}, status=status.HTTP_400_BAD_REQUEST)
@@ -96,12 +103,10 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
     def advisors(self, request, pk=None):
         group = self.get_object()
         if request.method == "GET":
-            # any admin or group advisor can view
             if request.user.role != "admin" and not services.user_is_group_advisor(request.user, group):
                 return Response({"detail": "ไม่มีสิทธิ์"}, status=status.HTTP_403_FORBIDDEN)
             links = group.advisor_links.select_related("instructor__user").filter(ended_at__isnull=True)
             return Response(AdvisorGroupAdvisorSerializer(links, many=True).data)
-        # POST
         if request.user.role != "admin" and not services.user_is_group_owner(request.user, group):
             return Response({"detail": "เฉพาะผู้ดูแลระบบหรือที่ปรึกษาหลักของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
         instructor_id = request.data.get("instructor")
@@ -159,9 +164,8 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
             if not include_ended:
                 qs = qs.filter(ended_at__isnull=True)
             return Response(AdvisorGroupMembershipSerializer(qs, many=True).data)
-        # POST
-        if request.user.role != "admin" and not services.user_is_group_advisor(request.user, group):
-            return Response({"detail": "เฉพาะผู้ดูแลระบบหรืออาจารย์ที่ปรึกษาของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role != "admin" and not services.user_is_group_owner(request.user, group):
+            return Response({"detail": "เฉพาะผู้ดูแลระบบหรือที่ปรึกษาหลักของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
         student_id = request.data.get("student")
         is_primary = bool(request.data.get("is_primary", False))
         note = request.data.get("note") or ""
@@ -178,8 +182,8 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path=r"members/(?P<membership_id>[^/.]+)/end")
     def end_member(self, request, pk=None, membership_id=None):
         group = self.get_object()
-        if request.user.role != "admin" and not services.user_is_group_advisor(request.user, group):
-            return Response({"detail": "เฉพาะผู้ดูแลระบบหรืออาจารย์ที่ปรึกษาของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role != "admin" and not services.user_is_group_owner(request.user, group):
+            return Response({"detail": "เฉพาะผู้ดูแลระบบหรือที่ปรึกษาหลักของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
         try:
             mem = group.memberships.get(pk=membership_id)
         except AdvisorGroupMembership.DoesNotExist:
@@ -193,8 +197,8 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path=r"members/(?P<membership_id>[^/.]+)/move")
     def move_member(self, request, pk=None, membership_id=None):
         group = self.get_object()
-        if request.user.role != "admin" and not services.user_is_group_advisor(request.user, group):
-            return Response({"detail": "เฉพาะผู้ดูแลระบบหรืออาจารย์ที่ปรึกษาของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
+        if request.user.role != "admin" and not services.user_is_group_owner(request.user, group):
+            return Response({"detail": "เฉพาะผู้ดูแลระบบหรือที่ปรึกษาหลักของกลุ่ม"}, status=status.HTTP_403_FORBIDDEN)
         try:
             mem = group.memberships.get(pk=membership_id)
         except AdvisorGroupMembership.DoesNotExist:
@@ -211,12 +215,32 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
             return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(AdvisorGroupMembershipSerializer(new_mem).data, status=status.HTTP_201_CREATED)
 
-    # --- Me endpoints ---
-    @action(detail=False, methods=["get"], url_path="me/groups")
-    def me_groups(self, request):
-        if request.user.role != "instructor":
-            return Response({"detail": "สำหรับอาจารย์เท่านั้น"}, status=status.HTTP_403_FORBIDDEN)
-        profile = services.get_instructor_profile_for_user(request.user)
+
+class MeAdvisorView(APIView):
+    """Endpoints under /me/* for advisor (instructor/admin context as needed)."""
+
+    permission_classes = [IsAuthenticated, IsAdminOrInstructorAdvisor]
+
+    def get(self, request):
+        # not used
+        return Response(status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+
+class MeGroupsView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrInstructorAdvisor]
+
+    def get(self, request):
+        user = request.user
+        if getattr(user, "role", None) == "admin":
+            groups = (
+                AdvisorGroup.objects.all()
+                .select_related("program", "class_group", "academic_term")
+                .order_by("-created_at")
+            )
+            return Response(AdvisorGroupListSerializer(groups, many=True).data)
+        if getattr(user, "role", None) != "instructor":
+            return Response({"detail": "สำหรับอาจารย์หรือผู้ดูแลระบบ"}, status=status.HTTP_403_FORBIDDEN)
+        profile = services.get_instructor_profile_for_user(user)
         if not profile:
             return Response([], status=status.HTTP_200_OK)
         groups = (
@@ -229,23 +253,35 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
         )
         return Response(AdvisorGroupListSerializer(groups, many=True).data)
 
-    @action(detail=False, methods=["get"], url_path="me/students")
-    def me_students(self, request):
-        if request.user.role != "instructor":
-            return Response({"detail": "สำหรับอาจารย์เท่านั้น"}, status=status.HTTP_403_FORBIDDEN)
-        profile = services.get_instructor_profile_for_user(request.user)
-        if not profile:
-            return Response([], status=status.HTTP_200_OK)
-        memberships = (
-            AdvisorGroupMembership.objects.filter(
-                advisor_group__advisor_links__instructor=profile,
-                advisor_group__advisor_links__ended_at__isnull=True,
-                ended_at__isnull=True,
+
+class MeStudentsView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrInstructorAdvisor]
+
+    def get(self, request):
+        user = request.user
+        if getattr(user, "role", None) == "admin":
+            memberships = (
+                AdvisorGroupMembership.objects.filter(ended_at__isnull=True)
+                .select_related("student__user", "advisor_group")
+                .distinct()
+                .order_by("student__student_code")
             )
-            .select_related("student__user", "advisor_group")
-            .distinct()
-            .order_by("student__student_code")
-        )
+        elif getattr(user, "role", None) == "instructor":
+            profile = services.get_instructor_profile_for_user(user)
+            if not profile:
+                return Response([], status=status.HTTP_200_OK)
+            memberships = (
+                AdvisorGroupMembership.objects.filter(
+                    advisor_group__advisor_links__instructor=profile,
+                    advisor_group__advisor_links__ended_at__isnull=True,
+                    ended_at__isnull=True,
+                )
+                .select_related("student__user", "advisor_group")
+                .distinct()
+                .order_by("student__student_code")
+            )
+        else:
+            return Response({"detail": "สำหรับอาจารย์หรือผู้ดูแลระบบ"}, status=status.HTTP_403_FORBIDDEN)
         data = [
             {
                 "membership_id": str(m.id),
@@ -263,3 +299,135 @@ class AdvisorGroupViewSet(viewsets.ModelViewSet):
             for m in memberships
         ]
         return Response(data)
+
+
+class MeDashboardSummaryView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrInstructorAdvisor]
+
+    def get(self, request):
+        from datetime import datetime
+
+        from apps.academics.models import AcademicTerm
+
+        academic_term_id = (request.query_params.get("academic_term") or "").strip()
+        date_from = (request.query_params.get("date_from") or "").strip()
+        date_to = (request.query_params.get("date_to") or "").strip()
+
+        term_obj = None
+        if date_from and date_to:
+            try:
+                datetime.strptime(date_from, "%Y-%m-%d")
+                datetime.strptime(date_to, "%Y-%m-%d")
+            except ValueError:
+                return Response(
+                    {"detail": "รูปแบบวันที่ต้องเป็น YYYY-MM-DD"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if date_from > date_to:
+                return Response(
+                    {"detail": "date_from ต้องไม่มากกว่า date_to"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif academic_term_id:
+            try:
+                term_obj = AcademicTerm.objects.get(pk=academic_term_id)
+            except AcademicTerm.DoesNotExist:
+                return Response(
+                    {"detail": "ไม่พบภาคการศึกษาที่ระบุ"},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+        # else: fallback to active term inside service
+
+        data = services_dashboard.build_me_dashboard_summary(
+            request.user,
+            academic_term=term_obj,
+            date_from=date_from or None,
+            date_to=date_to or None,
+        )
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class ExecutiveSummaryView(APIView):
+    permission_classes = [IsAuthenticated, IsAdmin]
+
+    def get(self, request):
+        data = services_executive.build_executive_summary()
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class MeStudentProfileView(APIView):
+    permission_classes = [IsAuthenticated, IsAdminOrInstructorAdvisor]
+
+    def get(self, request, student_profile_id):
+        try:
+            student = StudentProfile.objects.select_related("user", "program", "class_group").get(pk=student_profile_id)
+        except StudentProfile.DoesNotExist:
+            return Response({"detail": "ไม่พบนักศึกษา"}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            services_dashboard.assert_can_view_advisee(request.user, student)
+        except PermissionDenied as e:
+            return Response({"detail": str(e)}, status=status.HTTP_403_FORBIDDEN)
+
+        filters = {}
+        try:
+            detail = report_services.student_detail(
+                request.user if request.user.role == "admin" else request.user, str(student.pk), filters
+            )
+        except Exception:
+            detail = None
+
+        try:
+            risk_detail = risk_service.student_risk_detail(
+                request.user if request.user.role == "admin" else request.user, str(student.pk), filters
+            )
+        except Exception:
+            risk_detail = None
+
+        memberships = list(
+            AdvisorGroupMembership.objects.filter(student=student, ended_at__isnull=True)
+            .select_related("advisor_group")
+        )
+        advisor_context = {
+            "memberships": [
+                {
+                    "advisor_group_id": str(m.advisor_group_id),
+                    "group_name": m.advisor_group.group_name,
+                    "is_primary": m.is_primary,
+                    "joined_at": m.joined_at.isoformat() if m.joined_at else None,
+                }
+                for m in memberships
+            ]
+        }
+
+        payload = {
+            "student": {
+                "id": str(student.pk),
+                "student_code": student.student_code,
+                "first_name": student.first_name,
+                "last_name": student.last_name,
+                "full_name": f"{student.first_name} {student.last_name}".strip(),
+                "email": getattr(student.user, "email", None),
+                "program_name": student.program.program_name if student.program_id else None,
+                "class_group_name": student.class_group.group_name if student.class_group_id else None,
+                "academic_year_level": student.academic_year_level,
+                "status": student.status,
+            },
+            "advisor_context": advisor_context,
+            "attendance_summary": {
+                "source": "reports.services.student_detail (wrapped)",
+                "totals": detail.get("totals") if detail else None,
+                "courses": detail.get("courses") if detail else [],
+                "monthly": detail.get("monthly") if detail else [],
+            },
+            "risk": {
+                "source": "reports.risk.student_risk_detail (wrapped)",
+                "detail": risk_detail,
+            },
+            "leaves": {
+                "source": "reports.services.student_detail.leaves",
+                "recent": detail.get("leaves") if detail else [],
+                "leave_totals": detail.get("leave_totals") if detail else None,
+            },
+            "recent_attendance_records": detail.get("recent_records") if detail else [],
+        }
+        return Response(payload, status=status.HTTP_200_OK)
