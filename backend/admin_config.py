@@ -59,6 +59,64 @@ def _badge(value: str, colors: dict) -> str:
 # ---------------------------------------------------------------------------
 # Accounts
 # ---------------------------------------------------------------------------
+@admin.register(User)
+class UserAdmin(_DjangoUserAdmin):
+    ordering = ("-created_at",)
+    list_display = ("username", "email_display", "role_badge", "is_active_icon", "created_at")
+    list_filter = ("role", "is_active", "is_staff")
+    search_fields = ("username", "email", "student_profile__student_code", "instructor_profile__employee_code")
+    readonly_fields = ("created_at", "updated_at", "last_login")
+    exclude = ("first_name", "last_name")
+
+    fieldsets = (
+        (None, {"fields": ("username", "password")}),
+        ("ข้อมูล SAMS", {"fields": ("email", "role", "is_active")}),
+        ("สิทธิ์การจัดการ", {"fields": ("is_staff", "is_superuser", "groups", "user_permissions"), "classes": ("collapse",)}),
+        ("วันเวลา (อ่านอย่างเดียว)", {"fields": ("last_login", "created_at", "updated_at")}),
+    )
+    add_fieldsets = (
+        (None, {"classes": ("wide",), "fields": ("username", "email", "role", "password1", "password2")}),
+    )
+
+    @admin.display(description="อีเมล")
+    def email_display(self, obj):
+        return obj.email or "—"
+
+    @admin.display(description="บทบาท", ordering="role")
+    def role_badge(self, obj):
+        return _badge(obj.role, ROLE_BADGE)
+
+    @admin.display(description="ใช้งาน", boolean=True)
+    def is_active_icon(self, obj):
+        return obj.is_active
+
+
+@admin.register(StudentProfile)
+class StudentProfileAdmin(admin.ModelAdmin):
+    list_display = ("student_code", "full_name", "program", "class_group", "academic_year_level", "status")
+    list_filter = ("status", "program", "class_group", "academic_year_level")
+    search_fields = ("student_code", "first_name", "last_name", "user__username", "user__email")
+    readonly_fields = ("created_at", "updated_at")
+    autocomplete_fields = ("user", "program", "class_group")
+
+    @admin.display(description="ชื่อ-นามสกุล")
+    def full_name(self, obj):
+        return f"{obj.first_name} {obj.last_name}".strip()
+
+
+@admin.register(InstructorProfile)
+class InstructorProfileAdmin(admin.ModelAdmin):
+    list_display = ("employee_code", "full_name", "department", "status")
+    list_filter = ("status",)
+    search_fields = ("employee_code", "first_name", "last_name", "user__username", "user__email", "department")
+    readonly_fields = ("created_at", "updated_at")
+    autocomplete_fields = ("user",)
+
+    @admin.display(description="ชื่อ-นามสกุล")
+    def full_name(self, obj):
+        return f"{obj.first_name} {obj.last_name}".strip()
+
+
 # ---------------------------------------------------------------------------
 # Academics
 # ---------------------------------------------------------------------------
